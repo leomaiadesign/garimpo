@@ -53,6 +53,7 @@ export function ensureSeeded() {
         clientId: DEFAULT_SPOTIFY_CLIENT_ID,
         geminiApiKey: '',
         preferSpotifyApp: true,
+        spotifyConnectedOnce: false,
       });
     }
     window.localStorage.setItem(KEYS.seeded, '1');
@@ -70,6 +71,7 @@ export function loadWebConfig() {
     clientId: DEFAULT_SPOTIFY_CLIENT_ID,
     geminiApiKey: '',
     preferSpotifyApp: true,
+    spotifyConnectedOnce: false,
     ...saved,
   };
 }

@@ -222,6 +222,17 @@ img {
   border-color: var(--color-mist);
 }
 
+.btn-saved {
+  background: var(--color-iron);
+  color: var(--color-snow);
+  border: 1px solid var(--color-iron);
+}
+
+.btn-saved:hover:not(:disabled) {
+  background: var(--color-graphite);
+  border-color: var(--color-graphite);
+}
+
 .btn-ghost {
   background: var(--color-snow);
   color: var(--color-iron);
@@ -427,6 +438,29 @@ img {
   max-width: 560px;
 }
 
+.connect-banner .btn-primary {
+  background: var(--color-snow);
+  color: var(--color-obsidian);
+  border-color: var(--color-snow);
+}
+
+.connect-banner .btn-primary:hover:not(:disabled) {
+  background: var(--color-paper);
+  border-color: var(--color-paper);
+}
+
+.connect-banner .btn-ghost {
+  background: var(--color-slate);
+  color: var(--color-snow);
+  border-color: var(--color-iron);
+}
+
+.connect-banner .btn-ghost:hover:not(:disabled) {
+  background: var(--color-iron);
+  border-color: var(--color-steel);
+  color: var(--color-snow);
+}
+
 .connect-banner-actions {
   display: flex;
   flex-wrap: wrap;
@@ -461,6 +495,20 @@ img {
   display: flex;
   align-items: baseline;
   gap: 10px;
+}
+
+.stat-card.is-clickable {
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.stat-card.is-clickable:hover {
+  border-color: var(--color-mist);
+}
+
+.stat-card.is-clickable.is-active {
+  border-color: var(--color-obsidian);
 }
 
 .stat-value {
@@ -650,6 +698,16 @@ img {
   gap: 14px;
   min-width: 0;
   flex: 1 1 280px;
+}
+
+.history-cover {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1px solid var(--color-cloud);
+  background: var(--color-paper);
+  flex-shrink: 0;
 }
 
 .history-info {

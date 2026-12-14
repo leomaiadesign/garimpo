@@ -89,7 +89,7 @@ const state = {
   searchResults: [],
 
   // Historico state
-  historyFilter: 'all', // 'all' | 'perfil' | 'ouvido' | 'evitado' | 'ignorado'
+  historyFilter: 'all', // 'all' | 'salvo' | 'perfil' | 'ouvido' | 'evitado' | 'ignorado'
   historyQuery: '',
 
   // Artistas state
@@ -104,6 +104,7 @@ const state = {
   // Modals
   loreModalAlbum: null,
   rateModal: null, // { album, score }
+  spotifyModalOpen: false,
   settingsOpen: false,
   settingsTestingAi: false,
   settingsAiMessage: '',
@@ -650,6 +651,8 @@ function confirmRateModal({ withRating = true } = {}) {
     artist: album.artist,
     year: album.year || '',
     cover: album.cover || '',
+    spotifyUrl: album.spotifyUrl || '',
+    deezerAlbumId: album.deezerAlbumId || null,
     status: 'ouvido',
     ...(withRating ? { rating: score } : {}),
   });
@@ -671,12 +674,34 @@ function confirmRateModal({ withRating = true } = {}) {
   render();
 }
 
+function saveAlbumAction(album) {
+  const existing = loadWebHistory().items[album.albumKey];
+  if (existing?.status === 'salvo') {
+    removeWebAlbum(album.albumKey);
+    showToast(`Removido de Quero ouvir: ${album.title}`);
+  } else {
+    markWebAlbum(album.albumKey, {
+      title: album.title,
+      artist: album.artist,
+      year: album.year || '',
+      cover: album.cover || '',
+      spotifyUrl: album.spotifyUrl || '',
+      deezerAlbumId: album.deezerAlbumId || null,
+      status: 'salvo',
+    });
+    showToast(`Salvo em Quero ouvir: ${album.title}`);
+  }
+  render();
+}
+
 function ignoreAlbumAction(album) {
   markWebAlbum(album.albumKey, {
     title: album.title,
     artist: album.artist,
     year: album.year || '',
     cover: album.cover || '',
+    spotifyUrl: album.spotifyUrl || '',
+    deezerAlbumId: album.deezerAlbumId || null,
     status: 'ignorado',
   });
   showToast(`Ignorado: ${album.title} (oculto das próximas buscas)`);
@@ -703,13 +728,18 @@ function renderAlbumCard(album) {
     formatDuration(album.duration),
   ].filter(Boolean);
 
+  const isSaved = hist?.status === 'salvo';
+  const isListened = hist?.status === 'ouvido';
+
   const ratingTag = hist?.rating
     ? `<span class="badge ${hist.rating >= 8 ? 'badge-ember' : 'badge-filled'}">${hist.rating}/10</span>`
-    : hist?.status === 'ouvido'
+    : isListened
       ? '<span class="badge badge-filled">Ouvido</span>'
-      : hist?.status === 'ignorado'
-        ? '<span class="badge badge-subtle">Ignorado</span>'
-        : '';
+      : isSaved
+        ? '<span class="badge badge-ember">Quero ouvir</span>'
+        : hist?.status === 'ignorado'
+          ? '<span class="badge badge-subtle">Ignorado</span>'
+          : '';
 
   const coverHtml = album.cover
     ? `<img class="album-cover" src="${escapeHtml(album.cover)}" alt="Capa de ${escapeHtml(album.title)}" loading="lazy" />`
@@ -736,6 +766,9 @@ function renderAlbumCard(album) {
         <div class="album-actions">
           <button class="btn btn-primary btn-sm" data-action="spotify" data-key="${escapeHtml(album.albumKey)}">Spotify</button>
           <button class="btn btn-neutral btn-sm" data-action="lore" data-key="${escapeHtml(album.albumKey)}">Lore</button>
+          ${!isListened ? `
+            <button class="btn ${isSaved ? 'btn-saved' : 'btn-neutral'} btn-sm" data-action="save-album" data-key="${escapeHtml(album.albumKey)}">${isSaved ? 'Salvo' : 'Salvar'}</button>
+          ` : ''}
           <button class="btn btn-neutral btn-sm" data-action="rate" data-key="${escapeHtml(album.albumKey)}">${hist?.rating ? `${hist.rating}/10` : 'Avaliar'}</button>
           <button class="btn btn-ghost btn-icon" title="Ignorar álbum" data-action="ignore" data-key="${escapeHtml(album.albumKey)}">×</button>
         </div>
@@ -1014,6 +1047,7 @@ function renderHistoricoTab() {
     .map(([key, item]) => ({ albumKey: key, ...item }))
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 
+  const savedCount = allEntries.filter((e) => e.status === 'salvo').length;
   const profileCount = allEntries.filter((e) => e.rating >= 7).length;
   const listenedCount = allEntries.filter((e) => e.status === 'ouvido').length;
   const avoidedCount = allEntries.filter((e) => e.rating && e.rating <= 4).length;
@@ -1021,6 +1055,7 @@ function renderHistoricoTab() {
 
   const q = normalizeText(state.historyQuery);
   const filtered = allEntries.filter((item) => {
+    if (state.historyFilter === 'salvo' && item.status !== 'salvo') return false;
     if (state.historyFilter === 'perfil' && !(item.rating >= 7)) return false;
     if (state.historyFilter === 'ouvido' && item.status !== 'ouvido') return false;
     if (state.historyFilter === 'evitado' && !(item.rating && item.rating <= 4)) return false;
@@ -1034,31 +1069,54 @@ function renderHistoricoTab() {
 
   const filters = [
     { id: 'all', label: `Todos (${allEntries.length})` },
+    { id: 'salvo', label: `Quero ouvir (${savedCount})`, ember: true },
     { id: 'perfil', label: `No perfil 7–10 (${profileCount})` },
     { id: 'ouvido', label: `Ouvidos (${listenedCount})` },
     { id: 'evitado', label: `Evitados 1–4 (${avoidedCount})` },
     { id: 'ignorado', label: `Ignorados (${ignoredCount})` },
   ];
 
+  const emptyStateHtml = state.historyFilter === 'salvo' && !q
+    ? `
+      <div class="empty-card">
+        <h3>Nenhum álbum salvo em Quero ouvir</h3>
+        <p>Clique em <strong>Salvar</strong> em qualquer cartão de disco em Descobrir, Horizontes ou Buscar para guardar aqui os álbuns que você quer ouvir depois.</p>
+      </div>
+    `
+    : `
+      <div class="empty-card">
+        <h3>Nenhum álbum nesse filtro</h3>
+        <p>Ajuste a busca ou explore novos álbuns em Descobrir e Horizontes.</p>
+      </div>
+    `;
+
   return `
     <div class="view-header">
       <div>
         <h1 class="view-title">Seu histórico</h1>
-        <p class="view-subtitle">Todos os discos ouvidos, avaliados e ignorados — notas 7–10 guiam as próximas buscas.</p>
+        <p class="view-subtitle">Álbuns salvos para ouvir depois, ouvidos, avaliados e ignorados — notas 7–10 guiam as próximas buscas.</p>
       </div>
     </div>
 
     <div class="stats-row">
-      <div class="stat-card"><span class="stat-value">${allEntries.length}</span><span class="stat-label">discos no histórico</span></div>
-      <div class="stat-card"><span class="stat-value">${listenedCount}</span><span class="stat-label">marcados como ouvidos</span></div>
-      <div class="stat-card"><span class="stat-value">${profileCount}</span><span class="stat-label">no perfil musical (7–10)</span></div>
-      <div class="stat-card"><span class="stat-value">${ignoredCount}</span><span class="stat-label">ignorados</span></div>
+      <button type="button" class="stat-card is-clickable ${state.historyFilter === 'salvo' ? 'is-active' : ''}" data-action="set-history-filter" data-filter="salvo">
+        <span class="stat-value">${savedCount}</span><span class="stat-label">salvos (quero ouvir)</span>
+      </button>
+      <button type="button" class="stat-card is-clickable ${state.historyFilter === 'ouvido' ? 'is-active' : ''}" data-action="set-history-filter" data-filter="ouvido">
+        <span class="stat-value">${listenedCount}</span><span class="stat-label">marcados como ouvidos</span>
+      </button>
+      <button type="button" class="stat-card is-clickable ${state.historyFilter === 'perfil' ? 'is-active' : ''}" data-action="set-history-filter" data-filter="perfil">
+        <span class="stat-value">${profileCount}</span><span class="stat-label">no perfil musical (7–10)</span>
+      </button>
+      <button type="button" class="stat-card is-clickable ${state.historyFilter === 'all' ? 'is-active' : ''}" data-action="set-history-filter" data-filter="all">
+        <span class="stat-value">${allEntries.length}</span><span class="stat-label">discos no histórico</span>
+      </button>
     </div>
 
     <div class="toolbar">
       <div class="segmented">
         ${filters.map((f) => `
-          <button class="seg-btn ${state.historyFilter === f.id ? 'is-active' : ''}" data-action="set-history-filter" data-filter="${f.id}">
+          <button class="seg-btn ${f.ember ? 'is-ember' : ''} ${state.historyFilter === f.id ? 'is-active' : ''}" data-action="set-history-filter" data-filter="${f.id}">
             ${escapeHtml(f.label)}
           </button>
         `).join('')}
@@ -1069,30 +1127,31 @@ function renderHistoricoTab() {
     </div>
 
     ${filtered.length === 0
-      ? `
-        <div class="empty-card">
-          <h3>Nenhum álbum nesse filtro</h3>
-          <p>Ajuste a busca ou explore novos álbuns em Descobrir e Horizontes.</p>
-        </div>
-      `
+      ? emptyStateHtml
       : `
         <div class="history-list">
           ${filtered.map((item) => {
             const meta = item.rating ? getRatingMeta(item.rating) : null;
-            const ratingBadge = item.rating
+            const statusBadge = item.rating
               ? `<span class="badge ${item.rating >= 8 ? 'badge-ember' : item.rating >= 7 ? 'badge-filled' : 'badge-outline'}">${item.rating}/10 · ${escapeHtml(meta?.label || '')}</span>`
-              : `<span class="badge ${item.status === 'ignorado' ? 'badge-subtle' : 'badge-outline'}">${item.status === 'ignorado' ? 'Ignorado' : 'Ouvido'}</span>`;
+              : item.status === 'salvo'
+                ? '<span class="badge badge-ember">Quero ouvir</span>'
+                : item.status === 'ignorado'
+                  ? '<span class="badge badge-subtle">Ignorado</span>'
+                  : '<span class="badge badge-outline">Ouvido</span>';
 
             return `
               <div class="history-row">
                 <div class="history-main">
+                  ${item.cover ? `<img class="history-cover" src="${escapeHtml(item.cover)}" alt="" loading="lazy" />` : ''}
                   <div class="history-info">
                     <p class="history-title">${escapeHtml(item.title)}${item.year ? ` <span style="font-weight:400;color:var(--color-fog);">(${escapeHtml(item.year)})</span>` : ''}</p>
                     <p class="history-sub">${escapeHtml(item.artist)}</p>
                   </div>
                 </div>
                 <div class="history-actions">
-                  ${ratingBadge}
+                  ${statusBadge}
+                  ${item.status === 'salvo' ? `<button class="btn btn-neutral btn-sm" data-action="lore" data-key="${escapeHtml(item.albumKey)}">Lore</button>` : ''}
                   <button class="btn btn-neutral btn-sm" data-action="rate" data-key="${escapeHtml(item.albumKey)}">${item.rating ? 'Editar nota' : 'Avaliar 1–10'}</button>
                   <button class="btn btn-primary btn-sm" data-action="spotify" data-key="${escapeHtml(item.albumKey)}">Spotify</button>
                   <button class="btn btn-ghost btn-icon" title="Remover do histórico" data-action="remove-history" data-key="${escapeHtml(item.albumKey)}">×</button>
@@ -1234,6 +1293,7 @@ function renderLoreModal() {
               <div class="album-tags" style="margin-bottom:8px;">
                 <span class="badge ${getModeBadge(album).cls}">${escapeHtml(getModeBadge(album).label)}</span>
                 ${album.year ? `<span class="badge badge-outline">${escapeHtml(album.year)}</span>` : ''}
+                ${hist?.status === 'salvo' ? '<span class="badge badge-ember">Quero ouvir</span>' : ''}
                 ${hist?.rating ? `<span class="badge badge-ember">${hist.rating}/10</span>` : ''}
               </div>
               <h2 style="margin:0;font-size:24px;font-weight:600;line-height:1.2;color:var(--color-obsidian);">${escapeHtml(album.title)}</h2>
@@ -1280,6 +1340,9 @@ function renderLoreModal() {
         ` : ''}
 
         <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;">
+          ${hist?.status !== 'ouvido' ? `
+            <button class="btn ${hist?.status === 'salvo' ? 'btn-saved' : 'btn-neutral'}" data-action="save-album" data-key="${escapeHtml(album.albumKey)}">${hist?.status === 'salvo' ? 'Salvo · Quero ouvir' : 'Salvar para ouvir'}</button>
+          ` : ''}
           <button class="btn btn-neutral" data-action="rate" data-key="${escapeHtml(album.albumKey)}">${hist?.rating ? `Editar nota (${hist.rating}/10)` : 'Avaliar 1–10'}</button>
           <button class="btn btn-primary" data-action="spotify" data-key="${escapeHtml(album.albumKey)}">Abrir no Spotify</button>
         </div>
@@ -1355,6 +1418,55 @@ function renderRateModal() {
   `;
 }
 
+function renderSpotifyConnectModal() {
+  if (!state.spotifyModalOpen) return '';
+  const cfg = loadWebConfig();
+  const redirectUri = getWebRedirectUri();
+
+  return `
+    <div class="modal-backdrop" data-action="close-backdrop">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Conectar ao Spotify">
+        <div class="modal-head">
+          <div>
+            <span class="badge badge-ember" style="margin-bottom:8px;">Configuração única (1 min)</span>
+            <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Conectar ao Spotify</h2>
+            <p style="margin:6px 0 0;font-size:14px;color:var(--color-steel);">
+              O Spotify exige liberar a URL deste site nas Redirect URIs do seu app no Developer Dashboard antes de autorizar o login.
+            </p>
+          </div>
+          <button class="modal-close" data-action="close-spotify-modal" aria-label="Fechar">×</button>
+        </div>
+
+        <div class="settings-group">
+          <h3>1. Cadastre esta Redirect URI no Spotify</h3>
+          <p>Copie o endereço abaixo e cole em <strong>Settings → Redirect URIs → Add → Save</strong> no seu app do Spotify:</p>
+          <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button class="btn btn-neutral btn-sm" data-action="copy-redirect">Copiar URI</button>
+            <a class="btn btn-ghost btn-sm" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Abrir Spotify Dashboard ↗</a>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <h3>2. Confirme seu Client ID</h3>
+          <p>Já preenchemos o seu Client ID padrão abaixo. Se quiser usar outro app do Spotify, basta colar aqui:</p>
+          <div class="field-row" style="margin-bottom:0;">
+            <input class="input" id="connect-client-id" type="text" value="${escapeHtml(cfg.clientId || '')}" placeholder="Spotify Client ID" />
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+          <span style="font-size:12px;color:var(--color-fog);">Depois da primeira conexão, o botão conecta direto em 1 clique.</span>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button class="btn btn-ghost" data-action="close-spotify-modal">Cancelar</button>
+            <button class="btn btn-primary" data-action="confirm-connect-spotify">Já adicionei, continuar no Spotify →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderSettingsModal() {
   if (!state.settingsOpen) return '';
   const cfg = loadWebConfig();
@@ -1376,11 +1488,12 @@ function renderSettingsModal() {
 
         <div class="settings-group">
           <h3>Spotify OAuth (PKCE)</h3>
-          <p>Para conectar sua conta no GitHub Pages, adicione esta Redirect URI exata no seu app do Spotify Developer Dashboard:</p>
+          <p>Para conectar sua conta no GitHub Pages, adicione esta Redirect URI exata em <strong>Settings → Redirect URIs</strong> no Spotify Developer Dashboard:</p>
           <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
           <div class="field-row">
             <input class="input" id="settings-client-id" type="text" value="${escapeHtml(cfg.clientId || '')}" placeholder="Spotify Client ID" />
             <button class="btn btn-neutral" data-action="copy-redirect">Copiar URI</button>
+            <a class="btn btn-ghost" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Dashboard ↗</a>
             ${state.connected
               ? `<button class="btn btn-ghost" data-action="disconnect-spotify">Desconectar</button>`
               : `<button class="btn btn-primary" data-action="save-connect-spotify">Conectar Spotify</button>`}
@@ -1479,6 +1592,7 @@ function render() {
 
     ${renderLoreModal()}
     ${renderRateModal()}
+    ${renderSpotifyConnectModal()}
     ${renderSettingsModal()}
 
     ${state.toast ? `
@@ -1596,6 +1710,7 @@ document.addEventListener('click', async (e) => {
     stopAudioPreview();
     state.loreModalAlbum = null;
     state.rateModal = null;
+    state.spotifyModalOpen = false;
     state.settingsOpen = false;
     render();
     return;
@@ -1683,6 +1798,12 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'save-album') {
+    const album = findAlbumByKey(target.dataset.key);
+    if (album) saveAlbumAction(album);
+    return;
+  }
+
   if (action === 'ignore') {
     const album = findAlbumByKey(target.dataset.key);
     if (album) ignoreAlbumAction(album);
@@ -1757,15 +1878,38 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'connect-spotify' || action === 'save-connect-spotify') {
-    const input = document.getElementById('settings-client-id');
-    const clientId = input ? input.value.trim() : loadWebConfig().clientId;
+  if (action === 'close-spotify-modal') {
+    state.spotifyModalOpen = false;
+    render();
+    return;
+  }
+
+  if (action === 'connect-spotify') {
+    const cfg = loadWebConfig();
+    if (!cfg.spotifyConnectedOnce) {
+      state.spotifyModalOpen = true;
+      render();
+      return;
+    }
+    try {
+      await startSpotifyLogin(cfg.clientId);
+    } catch (err) {
+      showToast(err.message || 'Erro ao iniciar login no Spotify.');
+      state.spotifyModalOpen = true;
+      render();
+    }
+    return;
+  }
+
+  if (action === 'confirm-connect-spotify' || action === 'save-connect-spotify') {
+    const connectInput = document.getElementById('connect-client-id');
+    const settingsInput = document.getElementById('settings-client-id');
+    const clientId = (connectInput?.value || settingsInput?.value || loadWebConfig().clientId || '').trim();
     if (clientId) saveWebConfig({ clientId });
     try {
       await startSpotifyLogin(clientId);
     } catch (err) {
       showToast(err.message || 'Erro ao iniciar login no Spotify.');
-      state.settingsOpen = true;
       render();
     }
     return;
@@ -1894,9 +2038,10 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
-    if (state.loreModalAlbum || state.settingsOpen) {
+    if (state.loreModalAlbum || state.settingsOpen || state.spotifyModalOpen) {
       stopAudioPreview();
       state.loreModalAlbum = null;
+      state.spotifyModalOpen = false;
       state.settingsOpen = false;
       render();
     }
@@ -1905,6 +2050,9 @@ document.addEventListener('keydown', (e) => {
 
 async function bootstrap() {
   const cb = await handleSpotifyCallbackIfPresent();
+  if (cb.handled && cb.connected) {
+    saveWebConfig({ spotifyConnectedOnce: true });
+  }
   await refreshUserProfile();
   render();
 

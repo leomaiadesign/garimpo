@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0 — 2026-12-14
+- **Novo modal guiado de conexão Spotify (PKCE):** exibe a Redirect URI exata (`https://leomaiadesign.github.io/garimpo/`), link direto para o Spotify Developer Dashboard, normalização de `/index.html` e fallback de PKCE em `localStorage` para evitar erros de configuração e perda de sessão.
+- **Lista Quero ouvir (salvos):** novo botão **Salvar / Salvo** nos cartões de álbum e na ficha do disco, além do filtro **Quero ouvir** e cartões de estatística clicáveis na aba **Histórico**.
+- Ajustado o contraste dos botões dentro do banner escuro na tela inicial.
+
 ## 1.0.0 — 2026-12-14
 - **Migração para Web App no GitHub Pages** (`index.html` + `web/`), mantendo 100% da engine compartilhada com a CLI.
 - Novo visual editorial claro e objetivo seguindo `DESIGN.md` (escala zinc com bordas hairline, cards 36px sem sombras, tipografia DM Sans e acentos pontuais em `#ff5a00` Ember), além de modal escuro contemplativo (`#18181b`) para avaliação de 1 a 10 e prévias de áudio de 30s na ficha do disco.

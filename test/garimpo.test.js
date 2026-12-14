@@ -777,7 +777,7 @@ test('web version stays in sync with package.json and web/seed-data.js contains 
   const { DEFAULT_SPOTIFY_CLIENT_ID, SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '1.0.0');
+  assert.equal(WEB_VERSION, '1.1.0');
   assert.ok(DEFAULT_SPOTIFY_CLIENT_ID.length >= 16);
   assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 54);
   assert.ok((SEED_AI_USAGE.calls || 0) >= 133);
@@ -787,4 +787,69 @@ test('web version stays in sync with package.json and web/seed-data.js contains 
   assert.equal(seedSource.includes('accessToken'), false);
   assert.equal(seedSource.includes('refreshToken'), false);
   assert.equal(seedSource.includes('geminiApiKey'), false);
+});
+
+test('web Spotify helpers normalize Redirect URI and construct valid PKCE authorize URLs', async () => {
+  const { getWebRedirectUri, buildSpotifyAuthUrl, SPOTIFY_SCOPES } = await import('../web/spotify-web.js');
+
+  assert.equal(
+    getWebRedirectUri({ origin: 'https://leomaiadesign.github.io', pathname: '/garimpo' }),
+    'https://leomaiadesign.github.io/garimpo/'
+  );
+  assert.equal(
+    getWebRedirectUri({ origin: 'https://leomaiadesign.github.io', pathname: '/garimpo/' }),
+    'https://leomaiadesign.github.io/garimpo/'
+  );
+  assert.equal(
+    getWebRedirectUri({ origin: 'https://leomaiadesign.github.io', pathname: '/garimpo/index.html' }),
+    'https://leomaiadesign.github.io/garimpo/'
+  );
+
+  const authUrl = new URL(
+    buildSpotifyAuthUrl({
+      clientId: '32ac42cd2c324ebb85cb675b7df48379',
+      redirectUri: 'https://leomaiadesign.github.io/garimpo/',
+      state: 'abc123',
+      challenge: 'xyz789',
+    })
+  );
+  assert.equal(authUrl.origin, 'https://accounts.spotify.com');
+  assert.equal(authUrl.pathname, '/authorize');
+  assert.equal(authUrl.searchParams.get('client_id'), '32ac42cd2c324ebb85cb675b7df48379');
+  assert.equal(authUrl.searchParams.get('redirect_uri'), 'https://leomaiadesign.github.io/garimpo/');
+  assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(authUrl.searchParams.get('scope'), SPOTIFY_SCOPES.join(' '));
+});
+
+test('saved "salvo" watchlist albums stay neutral until rated and are excluded from discovery duplicates', () => {
+  const historyItems = {
+    'milo j::111': {
+      title: '111',
+      artist: 'Milo J',
+      year: '2023',
+      status: 'salvo',
+    },
+    'radiohead::in rainbows': {
+      title: 'In Rainbows',
+      artist: 'Radiohead',
+      year: '2007',
+      status: 'ouvido',
+      rating: 9,
+    },
+  };
+
+  const feedback = extractProfileFeedback(historyItems);
+  assert.equal(feedback.boostedSeeds.some((s) => s.name === 'Milo J'), false);
+  assert.equal(feedback.boostedSeeds.some((s) => s.name === 'Radiohead'), true);
+  assert.equal(feedback.dislikedArtistNames.has('milo j'), false);
+
+  const raw = [
+    { id: 1, title: '111', record_type: 'album', fans: 50000, release_date: '2023-11-30' },
+    { id: 2, title: '166', record_type: 'album', fans: 60000, release_date: '2024-10-04' },
+  ];
+  const filtered = filterAndDedupeAlbums(raw, 'Milo J', {
+    excludedAlbumKeys: new Set(Object.keys(historyItems)),
+  });
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].title, '166');
 });

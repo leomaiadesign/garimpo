@@ -21,6 +21,8 @@ const PKCE_SESSION_KEYS = {
   clientId: 'garimpo:pkce:clientId',
   redirectUri: 'garimpo:pkce:redirectUri',
 };
+const PKCE_LOCAL_BACKUP_KEY = 'garimpo:pkce:pending';
+const PKCE_MAX_AGE_MS = 10 * 60 * 1000;
 
 export const SPOTIFY_SCOPES = [
   'user-top-read',
@@ -37,24 +39,119 @@ function toBase64Url(bytes) {
 }
 
 async function createWebPkcePair() {
+  if (!globalThis.crypto?.subtle || !globalThis.crypto?.getRandomValues) {
+    throw new Error('Login do Spotify requer HTTPS ou 127.0.0.1 (contexto seguro do navegador).');
+  }
   const random = new Uint8Array(64);
-  crypto.getRandomValues(random);
+  globalThis.crypto.getRandomValues(random);
   const verifier = toBase64Url(random);
   const encoded = new TextEncoder().encode(verifier);
-  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
   const challenge = toBase64Url(new Uint8Array(digest));
   return { verifier, challenge };
 }
 
-export function getWebRedirectUri() {
-  const origin = window.location.origin;
-  let pathname = window.location.pathname || '/';
-  // Keep file paths (e.g. /index.html) intact, ensure directory paths end with /
+export function getWebRedirectUri(loc = typeof window !== 'undefined' ? window.location : null) {
+  if (!loc) return 'https://leomaiadesign.github.io/garimpo/';
+  const origin = loc.origin;
+  let pathname = loc.pathname || '/';
+  // Normalize /index.html -> / so GitHub Pages always matches https://<user>.github.io/<repo>/
+  if (pathname.endsWith('/index.html')) {
+    pathname = pathname.slice(0, -'index.html'.length);
+  }
+  // Keep other file paths intact, ensure directory paths end with /
   const lastSegment = pathname.split('/').pop() || '';
   if (!lastSegment.includes('.') && !pathname.endsWith('/')) {
     pathname += '/';
   }
   return `${origin}${pathname}`;
+}
+
+export function buildSpotifyAuthUrl({ clientId, redirectUri, state, challenge }) {
+  const authUrl = new URL(SPOTIFY_AUTH_URL);
+  authUrl.searchParams.set('client_id', clientId);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('scope', SPOTIFY_SCOPES.join(' '));
+  authUrl.searchParams.set('state', state);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+  authUrl.searchParams.set('code_challenge', challenge);
+  authUrl.searchParams.set('show_dialog', 'true');
+  return authUrl.toString();
+}
+
+function savePendingPkce({ verifier, state, clientId, redirectUri }) {
+  try {
+    window.sessionStorage.setItem(PKCE_SESSION_KEYS.verifier, verifier);
+    window.sessionStorage.setItem(PKCE_SESSION_KEYS.state, state);
+    window.sessionStorage.setItem(PKCE_SESSION_KEYS.clientId, clientId);
+    window.sessionStorage.setItem(PKCE_SESSION_KEYS.redirectUri, redirectUri);
+  } catch {
+    // Ignore sessionStorage failures
+  }
+  try {
+    window.localStorage.setItem(
+      PKCE_LOCAL_BACKUP_KEY,
+      JSON.stringify({ verifier, state, clientId, redirectUri, createdAt: Date.now() })
+    );
+  } catch {
+    // Ignore localStorage failures
+  }
+}
+
+function readAndClearPendingPkce() {
+  let expectedState = null;
+  let verifier = null;
+  let clientId = null;
+  let redirectUri = null;
+
+  try {
+    expectedState = window.sessionStorage.getItem(PKCE_SESSION_KEYS.state);
+    verifier = window.sessionStorage.getItem(PKCE_SESSION_KEYS.verifier);
+    clientId = window.sessionStorage.getItem(PKCE_SESSION_KEYS.clientId);
+    redirectUri = window.sessionStorage.getItem(PKCE_SESSION_KEYS.redirectUri);
+  } catch {
+    // ignore
+  }
+
+  let backup = null;
+  try {
+    const raw = window.localStorage.getItem(PKCE_LOCAL_BACKUP_KEY);
+    if (raw) backup = JSON.parse(raw);
+  } catch {
+    backup = null;
+  }
+
+  const backupValid =
+    backup &&
+    typeof backup === 'object' &&
+    Number.isFinite(backup.createdAt) &&
+    Date.now() - backup.createdAt < PKCE_MAX_AGE_MS;
+
+  if ((!verifier || !expectedState) && backupValid) {
+    expectedState = expectedState || backup.state;
+    verifier = verifier || backup.verifier;
+    clientId = clientId || backup.clientId;
+    redirectUri = redirectUri || backup.redirectUri;
+  }
+
+  try {
+    Object.values(PKCE_SESSION_KEYS).forEach((k) => window.sessionStorage.removeItem(k));
+  } catch {
+    // ignore
+  }
+  try {
+    window.localStorage.removeItem(PKCE_LOCAL_BACKUP_KEY);
+  } catch {
+    // ignore
+  }
+
+  return {
+    expectedState,
+    verifier,
+    clientId: clientId || loadWebConfig().clientId,
+    redirectUri: redirectUri || getWebRedirectUri(),
+  };
 }
 
 export async function startSpotifyLogin(clientIdInput) {
@@ -66,25 +163,13 @@ export async function startSpotifyLogin(clientIdInput) {
   const redirectUri = getWebRedirectUri();
   const { verifier, challenge } = await createWebPkcePair();
   const stateBytes = new Uint8Array(16);
-  crypto.getRandomValues(stateBytes);
+  globalThis.crypto.getRandomValues(stateBytes);
   const state = Array.from(stateBytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
-  window.sessionStorage.setItem(PKCE_SESSION_KEYS.verifier, verifier);
-  window.sessionStorage.setItem(PKCE_SESSION_KEYS.state, state);
-  window.sessionStorage.setItem(PKCE_SESSION_KEYS.clientId, clientId);
-  window.sessionStorage.setItem(PKCE_SESSION_KEYS.redirectUri, redirectUri);
+  savePendingPkce({ verifier, state, clientId, redirectUri });
 
-  const authUrl = new URL(SPOTIFY_AUTH_URL);
-  authUrl.searchParams.set('client_id', clientId);
-  authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('redirect_uri', redirectUri);
-  authUrl.searchParams.set('scope', SPOTIFY_SCOPES.join(' '));
-  authUrl.searchParams.set('state', state);
-  authUrl.searchParams.set('code_challenge_method', 'S256');
-  authUrl.searchParams.set('code_challenge', challenge);
-  authUrl.searchParams.set('show_dialog', 'true');
-
-  window.location.assign(authUrl.toString());
+  const authUrl = buildSpotifyAuthUrl({ clientId, redirectUri, state, challenge });
+  window.location.assign(authUrl);
 }
 
 async function exchangeWebToken(bodyParams) {
@@ -122,6 +207,7 @@ export async function handleSpotifyCallbackIfPresent() {
   window.history.replaceState({}, document.title, cleanUrl);
 
   if (error) {
+    readAndClearPendingPkce();
     return {
       handled: true,
       connected: false,
@@ -129,16 +215,7 @@ export async function handleSpotifyCallbackIfPresent() {
     };
   }
 
-  const expectedState = window.sessionStorage.getItem(PKCE_SESSION_KEYS.state);
-  const verifier = window.sessionStorage.getItem(PKCE_SESSION_KEYS.verifier);
-  const clientId =
-    window.sessionStorage.getItem(PKCE_SESSION_KEYS.clientId) ||
-    loadWebConfig().clientId;
-  const redirectUri =
-    window.sessionStorage.getItem(PKCE_SESSION_KEYS.redirectUri) ||
-    getWebRedirectUri();
-
-  Object.values(PKCE_SESSION_KEYS).forEach((k) => window.sessionStorage.removeItem(k));
+  const { expectedState, verifier, clientId, redirectUri } = readAndClearPendingPkce();
 
   if (!verifier || !expectedState || state !== expectedState) {
     return {
