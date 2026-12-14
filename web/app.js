@@ -26,6 +26,7 @@ import {
   startSpotifyLogin,
 } from './spotify-web.js';
 import { getWebAlbumLore, testGeminiApiKey } from './lore-web.js';
+import { pickCuratedTopTracks } from '../src/deezer.js';
 import { normalizeText } from '../src/filters.js';
 import {
   extractProfileFeedback,
@@ -41,6 +42,7 @@ import {
 import {
   TERRITORIES,
   discoverHorizontes,
+  expandArtistsOrGenres,
   getTerritoryById,
   inferUserGenresFromSeeds,
 } from '../src/horizons.js';
@@ -100,6 +102,7 @@ const state = {
   // Album Lore cache in-memory for quick card/modal updates
   loreByKey: new Map(),
   loreLoadingKeys: new Set(),
+  albumEnrichingKeys: new Set(),
 
   // Modals
   loreModalAlbum: null,
@@ -308,9 +311,14 @@ async function runDiscover({ force = false } = {}) {
     let sourceLabel = '';
 
     if (hasManual) {
-      seeds = parseManualArtists(state.manualArtists).slice(0, 15);
+      const expanded = expandArtistsOrGenres(state.manualArtists);
+      seeds = expanded.seeds;
       allKnownTopNames = seeds.map((s) => s.name);
-      sourceLabel = seeds.length === 1 ? `Foco em ${seeds[0].name}` : 'Modo manual';
+      if (expanded.matchedGenres.length > 0) {
+        sourceLabel = `Gênero: ${expanded.matchedGenres.join(', ')}`;
+      } else {
+        sourceLabel = seeds.length === 1 ? `Foco em ${seeds[0].name}` : `Busca: ${seeds.map((s) => s.name).slice(0, 3).join(', ')}`;
+      }
     } else {
       state.discoverStatus = `Lendo seus top artistas no Spotify (${RANGE_LABELS[state.range]})...`;
       render();
@@ -575,12 +583,42 @@ async function loadTopArtistsTab() {
 
 async function ensureAlbumEnriched(album) {
   let target = album;
-  if (target.deezerAlbumId && (!target.tracks?.length || !target.year || !target.duration)) {
+  if (!target.deezerAlbumId && target.artist && target.title) {
+    try {
+      const candidates = await deezer.searchAlbums(`${target.artist} ${target.title}`, 6);
+      const targetTitleNorm = normalizeText(target.title);
+      const targetArtistNorm = normalizeText(target.artist);
+      const best =
+        candidates.find(
+          (c) =>
+            normalizeText(c.title) === targetTitleNorm &&
+            normalizeText(c.artist).includes(targetArtistNorm)
+        ) ||
+        candidates.find((c) => normalizeText(c.title) === targetTitleNorm) ||
+        candidates[0];
+      if (best?.deezerAlbumId) {
+        target = {
+          ...target,
+          deezerAlbumId: best.deezerAlbumId,
+          cover: target.cover || best.cover || '',
+          nbTracks: target.nbTracks || best.nbTracks || 0,
+        };
+      }
+    } catch {
+      // Ignore fallback search failures cleanly
+    }
+  }
+
+  if (target.deezerAlbumId && (!target.curatedTracks?.length || !target.tracks?.length || !target.year || !target.duration)) {
     const details = await deezer.getAlbumDetails(target.deezerAlbumId);
     const spotifyLink = spotify.isAuthenticated() && !target.spotifyExactMatch
       ? await spotify.findAlbumUrl(target.artist, target.title)
       : { url: target.spotifyUrl, exact: Boolean(target.spotifyExactMatch) };
     cache.flush();
+    const mergedTracks = details?.tracks || target.tracks || [];
+    const curatedTracks = details?.curatedTracks?.length
+      ? details.curatedTracks
+      : pickCuratedTopTracks(mergedTracks, 3);
     target = {
       ...target,
       cover: details?.cover || target.cover || '',
@@ -590,10 +628,16 @@ async function ensureAlbumEnriched(album) {
       genres: details?.genres || target.genres || [],
       label: details?.label || target.label || '',
       topTracks: details?.topTracks || target.topTracks || [],
+      curatedTracks,
       featuredArtists: details?.featuredArtists || target.featuredArtists || [],
-      tracks: details?.tracks || target.tracks || [],
+      tracks: mergedTracks,
       spotifyUrl: spotifyLink.url || target.spotifyUrl,
       spotifyExactMatch: spotifyLink.exact,
+    };
+  } else if (!target.curatedTracks?.length && target.tracks?.length) {
+    target = {
+      ...target,
+      curatedTracks: pickCuratedTopTracks(target.tracks, 3),
     };
   }
   return target;
@@ -601,9 +645,16 @@ async function ensureAlbumEnriched(album) {
 
 async function openLoreModal(album) {
   state.loreModalAlbum = album;
+  state.albumEnrichingKeys.add(album.albumKey);
   render();
 
-  const enriched = await ensureAlbumEnriched(album);
+  let enriched = album;
+  try {
+    enriched = await ensureAlbumEnriched(album);
+  } finally {
+    state.albumEnrichingKeys.delete(album.albumKey);
+  }
+
   if (state.loreModalAlbum?.albumKey === album.albumKey) {
     state.loreModalAlbum = enriched;
     render();
@@ -750,7 +801,7 @@ function renderAlbumCard(album) {
     : '';
 
   return `
-    <article class="album-card" data-album-key="${escapeHtml(album.albumKey)}">
+    <article class="album-card is-clickable" data-album-key="${escapeHtml(album.albumKey)}" data-card-open="${escapeHtml(album.albumKey)}">
       <div class="album-cover-wrap">${coverHtml}</div>
       <div class="album-body">
         <div class="album-tags">
@@ -807,19 +858,49 @@ function renderDiscoverTab() {
     { id: 'lado-b', label: 'Lado B' },
   ];
 
-  const connectOrManualHtml = !state.connected
-    ? `
-      <div class="connect-banner">
-        <div>
-          <h2>Conecte seu Spotify ou garimpe por artistas</h2>
-          <p>Puxe automaticamente seus artistas mais ouvidos, ou digite 2–5 artistas favoritos abaixo para começar na hora.</p>
+  // Clean fullscreen landing when disconnected and no search/discovery has run yet
+  if (!state.connected && !state.discoverData && !state.discoverLoading && !state.discoverError) {
+    const quickSeeds = ['Milo J', 'Jazz', 'MPB', 'Beach House', 'Don Toliver'];
+    return `
+      <section class="landing-hero">
+        <span class="badge badge-ember" style="margin-bottom:16px;">Garimpo de álbuns</span>
+        <h1 class="landing-title">Pesquise um artista ou gênero para começar</h1>
+        <p class="landing-subtitle">
+          Descubra álbuns inteiros a partir de uma busca rápida ou conecte seu Spotify para usar seu histórico.
+        </p>
+
+        <form class="landing-form" id="manual-discover-form">
+          <input
+            class="input landing-input"
+            id="manual-artists-input"
+            type="text"
+            placeholder="Ex: Milo J, Jazz, MPB, Radiohead, Dream Pop..."
+            value="${escapeHtml(state.manualArtists)}"
+          />
+          <div class="landing-actions">
+            <button class="btn btn-primary btn-lg" type="submit">Garimpar pela busca</button>
+            <button class="btn btn-ghost btn-lg" type="button" data-action="connect-spotify">Conectar Spotify</button>
+          </div>
+        </form>
+
+        <div class="landing-chips">
+          ${quickSeeds.map((seed) => `
+            <button class="seg-btn" type="button" data-action="quick-seed" data-seed="${escapeHtml(seed)}">${escapeHtml(seed)}</button>
+          `).join('')}
         </div>
-        <div class="connect-banner-actions">
-          <form class="manual-bar" id="manual-discover-form">
-            <input class="input" id="manual-artists-input" type="text" placeholder="Ex: Don Toliver, Future, Milo J, Beach House" value="${escapeHtml(state.manualArtists)}" />
-            <button class="btn btn-ghost" type="submit">Garimpar</button>
-          </form>
-          <button class="btn btn-primary" data-action="connect-spotify">Conectar Spotify</button>
+      </section>
+    `;
+  }
+
+  const manualRefineStrip = !state.connected
+    ? `
+      <div class="toolbar">
+        <form class="manual-bar" id="manual-discover-form" style="flex:1 1 380px;">
+          <input class="input" id="manual-artists-input" type="text" placeholder="Pesquise outro artista ou gênero..." value="${escapeHtml(state.manualArtists)}" />
+          <button class="btn btn-primary" type="submit">Garimpar</button>
+        </form>
+        <div class="toolbar-right">
+          <button class="btn btn-ghost" type="button" data-action="connect-spotify">Conectar Spotify</button>
         </div>
       </div>
     `
@@ -843,12 +924,7 @@ function renderDiscoverTab() {
       </div>
     `;
   } else if (!state.discoverData) {
-    contentHtml = `
-      <div class="empty-card">
-        <h3>Pronto para garimpar</h3>
-        <p>Conecte sua conta do Spotify ou digite alguns artistas acima para gerar recomendações com rotação diária.</p>
-      </div>
-    `;
+    contentHtml = renderSkeletonGrid(6);
   } else {
     contentHtml = state.discoverData.sections
       .map((sec) => {
@@ -886,17 +962,17 @@ function renderDiscoverTab() {
         <h1 class="view-title">Descobrir álbuns</h1>
         <p class="view-subtitle">
           ${state.discoverData
-            ? `Base: ${escapeHtml(state.discoverData.seeds.slice(0, 6).join(', '))}${state.discoverData.seeds.length > 6 ? ` +${state.discoverData.seeds.length - 6}` : ''}`
+            ? `${escapeHtml(state.discoverData.sourceLabel || '')} · ${escapeHtml(state.discoverData.seeds.slice(0, 5).join(', '))}${state.discoverData.seeds.length > 5 ? ` +${state.discoverData.seeds.length - 5}` : ''}`
             : 'Álbuns inteiros filtrados pelo seu histórico, com rotação diária de novidades.'}
         </p>
       </div>
       <div class="view-meta-strip">
         <span class="badge badge-outline">${histCount} no histórico</span>
-        <span class="badge badge-subtle">${seenToday} vistos hoje (máx. ${DEFAULT_MAX_DAILY_APPEARANCES}x)</span>
+        <span class="badge badge-subtle">${seenToday} vistos hoje</span>
       </div>
     </div>
 
-    ${connectOrManualHtml}
+    ${manualRefineStrip}
 
     <div class="toolbar">
       <div class="segmented">
@@ -907,11 +983,13 @@ function renderDiscoverTab() {
         `).join('')}
       </div>
       <div class="toolbar-right">
-        <select class="select" id="range-select" aria-label="Período do Spotify">
-          ${Object.entries(RANGE_LABELS).map(([k, label]) => `
-            <option value="${k}" ${state.range === k ? 'selected' : ''}>Período: ${escapeHtml(label)}</option>
-          `).join('')}
-        </select>
+        ${state.connected ? `
+          <select class="select" id="range-select" aria-label="Período do Spotify">
+            ${Object.entries(RANGE_LABELS).map(([k, label]) => `
+              <option value="${k}" ${state.range === k ? 'selected' : ''}>Período: ${escapeHtml(label)}</option>
+            `).join('')}
+          </select>
+        ` : ''}
         ${state.discoverMode === 'tudo' || state.discoverMode === 'lancamentos' ? `
           <select class="select" id="days-select" aria-label="Janela de lançamentos">
             ${DAYS_OPTIONS.map((d) => `
@@ -974,8 +1052,8 @@ function renderHorizontesTab() {
       </div>
     </div>
 
-    <div class="toolbar">
-      <div class="segmented" style="flex:1 1 600px;">
+    <div class="toolbar horizontes-toolbar">
+      <div class="segmented">
         <button class="seg-btn is-ember ${!state.territoryId ? 'is-active' : ''}" data-action="set-territory" data-id="">
           Opostos ao meu gosto
         </button>
@@ -1070,9 +1148,9 @@ function renderHistoricoTab() {
   const filters = [
     { id: 'all', label: `Todos (${allEntries.length})` },
     { id: 'salvo', label: `Quero ouvir (${savedCount})`, ember: true },
-    { id: 'perfil', label: `No perfil 7–10 (${profileCount})` },
+    { id: 'perfil', label: `No perfil (${profileCount})` },
     { id: 'ouvido', label: `Ouvidos (${listenedCount})` },
-    { id: 'evitado', label: `Evitados 1–4 (${avoidedCount})` },
+    { id: 'evitado', label: `Evitados (${avoidedCount})` },
     { id: 'ignorado', label: `Ignorados (${ignoredCount})` },
   ];
 
@@ -1094,22 +1172,22 @@ function renderHistoricoTab() {
     <div class="view-header">
       <div>
         <h1 class="view-title">Seu histórico</h1>
-        <p class="view-subtitle">Álbuns salvos para ouvir depois, ouvidos, avaliados e ignorados — notas 7–10 guiam as próximas buscas.</p>
+        <p class="view-subtitle">Seus discos salvos, ouvidos e ignorados — suas melhores notas guiam as próximas buscas.</p>
       </div>
     </div>
 
     <div class="stats-row">
       <button type="button" class="stat-card is-clickable ${state.historyFilter === 'salvo' ? 'is-active' : ''}" data-action="set-history-filter" data-filter="salvo">
-        <span class="stat-value">${savedCount}</span><span class="stat-label">salvos (quero ouvir)</span>
+        <span class="stat-value">${savedCount}</span><span class="stat-label">Quero ouvir</span>
       </button>
       <button type="button" class="stat-card is-clickable ${state.historyFilter === 'ouvido' ? 'is-active' : ''}" data-action="set-history-filter" data-filter="ouvido">
-        <span class="stat-value">${listenedCount}</span><span class="stat-label">marcados como ouvidos</span>
+        <span class="stat-value">${listenedCount}</span><span class="stat-label">Ouvidos</span>
       </button>
       <button type="button" class="stat-card is-clickable ${state.historyFilter === 'perfil' ? 'is-active' : ''}" data-action="set-history-filter" data-filter="perfil">
-        <span class="stat-value">${profileCount}</span><span class="stat-label">no perfil musical (7–10)</span>
+        <span class="stat-value">${profileCount}</span><span class="stat-label">No perfil</span>
       </button>
       <button type="button" class="stat-card is-clickable ${state.historyFilter === 'all' ? 'is-active' : ''}" data-action="set-history-filter" data-filter="all">
-        <span class="stat-value">${allEntries.length}</span><span class="stat-label">discos no histórico</span>
+        <span class="stat-value">${allEntries.length}</span><span class="stat-label">Total</span>
       </button>
     </div>
 
@@ -1141,7 +1219,7 @@ function renderHistoricoTab() {
                   : '<span class="badge badge-outline">Ouvido</span>';
 
             return `
-              <div class="history-row">
+              <div class="history-row is-clickable" data-card-open="${escapeHtml(item.albumKey)}">
                 <div class="history-main">
                   ${item.cover ? `<img class="history-cover" src="${escapeHtml(item.cover)}" alt="" loading="lazy" />` : ''}
                   <div class="history-info">
@@ -1152,7 +1230,7 @@ function renderHistoricoTab() {
                 <div class="history-actions">
                   ${statusBadge}
                   ${item.status === 'salvo' ? `<button class="btn btn-neutral btn-sm" data-action="lore" data-key="${escapeHtml(item.albumKey)}">Lore</button>` : ''}
-                  <button class="btn btn-neutral btn-sm" data-action="rate" data-key="${escapeHtml(item.albumKey)}">${item.rating ? 'Editar nota' : 'Avaliar 1–10'}</button>
+                  <button class="btn btn-neutral btn-sm" data-action="rate" data-key="${escapeHtml(item.albumKey)}">${item.rating ? 'Editar nota' : 'Avaliar'}</button>
                   <button class="btn btn-primary btn-sm" data-action="spotify" data-key="${escapeHtml(item.albumKey)}">Spotify</button>
                   <button class="btn btn-ghost btn-icon" title="Remover do histórico" data-action="remove-history" data-key="${escapeHtml(item.albumKey)}">×</button>
                 </div>
@@ -1221,8 +1299,8 @@ function renderArtistasTab() {
     ? `
       <section class="section-block">
         <div class="section-head">
-          <h2 class="section-title">Adicionados pelas suas notas (7–10)</h2>
-          <p class="section-sub">Artistas promovidos automaticamente para influenciar suas próximas buscas</p>
+          <h2 class="section-title">Adicionados pelo seu perfil</h2>
+          <p class="section-sub">Artistas promovidos automaticamente pelas suas avaliações positivas</p>
         </div>
         <div class="artist-grid">
           ${feedback.boostedSeeds.map((s) => `
@@ -1268,8 +1346,11 @@ function renderLoreModal() {
 
   const lore = state.loreByKey.get(album.albumKey);
   const isLoading = state.loreLoadingKeys.has(album.albumKey);
+  const isEnriching = state.albumEnrichingKeys.has(album.albumKey);
   const isAi = lore?.source === 'Gemini IA';
-  const tracksWithPreview = (album.tracks || []).filter((t) => t.preview || t.title).slice(0, 8);
+  const topPreviews = album.curatedTracks?.length
+    ? album.curatedTracks.slice(0, 3)
+    : pickCuratedTopTracks(album.tracks || [], 3);
   const hist = loadWebHistory().items[album.albumKey];
 
   const coverHtml = album.cover
@@ -1320,15 +1401,22 @@ function renderLoreModal() {
           </p>
         ` : ''}
 
-        ${tracksWithPreview.length ? `
+        ${topPreviews.length ? `
           <div style="margin-bottom:20px;">
-            <strong style="font-size:13px;color:var(--color-obsidian);">Faixas & prévias (30s)</strong>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+              <strong style="font-size:13px;color:var(--color-obsidian);">Mais curtidas do álbum</strong>
+              <span class="badge badge-subtle">Top 3 · prévias 30s</span>
+            </div>
             <div class="tracks-list">
-              ${tracksWithPreview.map((t, idx) => {
+              ${topPreviews.map((t, idx) => {
                 const isPlaying = t.preview && state.playingPreviewUrl === t.preview;
                 return `
                   <div class="track-row ${isPlaying ? 'is-playing' : ''}">
-                    <span><span style="color:var(--color-fog);margin-right:8px;">${String(idx + 1).padStart(2, '0')}</span>${escapeHtml(t.title)}</span>
+                    <span style="min-width:0;display:flex;align-items:center;gap:8px;">
+                      <span style="color:var(--color-fog);">${String(idx + 1).padStart(2, '0')}</span>
+                      <span>${escapeHtml(t.title)}</span>
+                      ${idx === 0 && t.rank > 0 ? '<span class="badge badge-subtle">Destaque</span>' : ''}
+                    </span>
                     ${t.preview
                       ? `<button class="btn btn-neutral btn-sm" data-action="toggle-preview" data-url="${escapeHtml(t.preview)}">${isPlaying ? 'Pausar' : 'Ouvir 30s'}</button>`
                       : `<span style="font-size:12px;color:var(--color-ash);">${formatDuration(t.duration)}</span>`}
@@ -1336,6 +1424,10 @@ function renderLoreModal() {
                 `;
               }).join('')}
             </div>
+          </div>
+        ` : isEnriching ? `
+          <div style="margin-bottom:20px;">
+            <p style="margin:0;font-size:13px;color:var(--color-fog);">Buscando as 3 faixas mais curtidas...</p>
           </div>
         ` : ''}
 
@@ -1439,7 +1531,7 @@ function renderSpotifyConnectModal() {
 
         <div class="settings-group">
           <h3>1. Cadastre esta Redirect URI no Spotify</h3>
-          <p>Copie o endereço abaixo e cole em <strong>Settings → Redirect URIs → Add → Save</strong> no seu app do Spotify:</p>
+          <p>Copie o endereço abaixo (com a <code>/</code> no final), cole em <strong>Settings → Redirect URIs</strong>, clique em <strong>Add</strong> e depois role até o fim da página para clicar no botão verde <strong>Save</strong>:</p>
           <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
             <button class="btn btn-neutral btn-sm" data-action="copy-redirect">Copiar URI</button>
@@ -1487,8 +1579,19 @@ function renderSettingsModal() {
         </div>
 
         <div class="settings-group">
-          <h3>Spotify OAuth (PKCE)</h3>
-          <p>Para conectar sua conta no GitHub Pages, adicione esta Redirect URI exata em <strong>Settings → Redirect URIs</strong> no Spotify Developer Dashboard:</p>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <h3 style="margin:0;">Spotify OAuth (PKCE)</h3>
+            ${state.connected
+              ? `<span class="badge badge-filled">Conectado${state.userProfile?.display_name ? `: ${escapeHtml(state.userProfile.display_name)}` : ''}</span>`
+              : '<span class="badge badge-outline">Desconectado</span>'}
+          </div>
+          <p>Para evitar o erro <code>redirect_uri: Not matching configuration</code>, faça este passo único no seu app do Spotify Developer Dashboard:</p>
+          <ol class="setup-steps">
+            <li>Abra o <strong>Spotify Developer Dashboard</strong> e entre no seu app (ou clique em <strong>Create app</strong>).</li>
+            <li>Clique em <strong>Settings</strong> (ou <strong>Edit</strong>) e role até <strong>Redirect URIs</strong>.</li>
+            <li>Cole exatamente o endereço abaixo (com a <code>/</code> no final), clique em <strong>Add</strong> e depois role até o fim da página para clicar no botão verde <strong>Save</strong>.</li>
+            <li>Volte aqui, confirme seu Client ID e clique em <strong>Conectar Spotify</strong>.</li>
+          </ol>
           <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
           <div class="field-row">
             <input class="input" id="settings-client-id" type="text" value="${escapeHtml(cfg.clientId || '')}" placeholder="Spotify Client ID" />
@@ -1554,9 +1657,25 @@ function render() {
   else if (state.tab === 'historico') viewHtml = renderHistoricoTab();
   else if (state.tab === 'artistas') viewHtml = renderArtistasTab();
 
-  const userBadge = state.connected
-    ? `<button class="btn btn-neutral btn-pill-cta btn-sm" data-action="open-settings">${escapeHtml(state.userProfile?.display_name || 'Spotify conectado')}</button>`
-    : `<button class="btn btn-primary btn-pill-cta btn-sm" data-action="connect-spotify">Conectar Spotify</button>`;
+  const topbarActions = state.connected
+    ? `
+      <div class="topbar-actions">
+        <button class="btn btn-neutral btn-pill-cta btn-sm topbar-user-btn" data-action="open-settings" title="Configurações e conta">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>${escapeHtml(state.userProfile?.display_name || 'Conta')}</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    `
+    : `
+      <div class="topbar-actions">
+        <button class="btn btn-ghost btn-pill-cta btn-sm" data-action="open-settings">Configurações</button>
+        <button class="btn btn-primary btn-pill-cta btn-sm" data-action="connect-spotify">Conectar Spotify</button>
+      </div>
+    `;
 
   root.innerHTML = `
     <header class="topbar">
@@ -1574,10 +1693,7 @@ function render() {
           `).join('')}
         </nav>
 
-        <div class="topbar-actions">
-          <button class="btn btn-ghost btn-pill-cta btn-sm" data-action="open-settings">Configurações</button>
-          ${userBadge}
-        </div>
+        ${topbarActions}
       </div>
     </header>
 
@@ -1701,7 +1817,14 @@ function bindDomEvents() {
 
 document.addEventListener('click', async (e) => {
   const target = e.target.closest('[data-action]');
-  if (!target) return;
+  if (!target) {
+    const card = e.target.closest('[data-card-open]');
+    if (card) {
+      const album = findAlbumByKey(card.dataset.cardOpen);
+      if (album) openLoreModal(album);
+    }
+    return;
+  }
 
   const action = target.dataset.action;
 
@@ -1766,6 +1889,13 @@ document.addEventListener('click', async (e) => {
 
   if (action === 'discover-artist') {
     state.manualArtists = target.dataset.artist || '';
+    state.tab = 'descobrir';
+    runDiscover({ force: true });
+    return;
+  }
+
+  if (action === 'quick-seed') {
+    state.manualArtists = target.dataset.seed || '';
     state.tab = 'descobrir';
     runDiscover({ force: true });
     return;

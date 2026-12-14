@@ -13,7 +13,7 @@ import {
   filterAndDedupeAlbums,
   buildSpotifySearchUrl,
 } from '../src/filters.js';
-import { pickBestArtistMatch, extractAlbumHighlights } from '../src/deezer.js';
+import { pickBestArtistMatch, extractAlbumHighlights, pickCuratedTopTracks } from '../src/deezer.js';
 import {
   cleanWikipediaExtract,
   isMatchingAlbumPage,
@@ -25,6 +25,7 @@ import {
   getTerritoryById,
   rankOppositeTerritories,
   discoverHorizontes,
+  expandArtistsOrGenres,
 } from '../src/horizons.js';
 import {
   getRatingMeta,
@@ -777,7 +778,7 @@ test('web version stays in sync with package.json and web/seed-data.js contains 
   const { DEFAULT_SPOTIFY_CLIENT_ID, SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '1.1.0');
+  assert.equal(WEB_VERSION, '1.2.0');
   assert.ok(DEFAULT_SPOTIFY_CLIENT_ID.length >= 16);
   assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 54);
   assert.ok((SEED_AI_USAGE.calls || 0) >= 133);
@@ -852,4 +853,30 @@ test('saved "salvo" watchlist albums stay neutral until rated and are excluded f
   });
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].title, '166');
+});
+
+test('pickCuratedTopTracks returns top 3 ranked playable tracks across full tracklist', () => {
+  const tracks = Array.from({ length: 16 }, (_, idx) => ({
+    title: `Track ${idx + 1}`,
+    rank: idx === 14 ? 950_000 : idx === 13 ? 880_000 : idx === 15 ? 810_000 : 100_000 + idx,
+    duration: 210,
+    preview: idx === 14 || idx === 13 || idx === 15 ? `https://cdnt.example/${idx + 1}.mp3` : `https://cdnt.example/${idx + 1}.mp3`,
+  }));
+  tracks.push({ title: 'Mega Hit Without Preview', rank: 999_999, duration: 200, preview: '' });
+  tracks.push({ title: 'Track 15 (feat. Guest)', rank: 700_000, duration: 210, preview: 'https://cdnt.example/dup.mp3' });
+
+  const curated = pickCuratedTopTracks(tracks, 3);
+  assert.equal(curated.length, 3);
+  assert.deepEqual(
+    curated.map((t) => t.title),
+    ['Track 15', 'Track 14', 'Track 16']
+  );
+});
+
+test('TERRITORIES holds 14 worlds and expandArtistsOrGenres expands genres alongside artists', () => {
+  assert.equal(TERRITORIES.length, 14);
+  const res = expandArtistsOrGenres('Jazz, Don Toliver', () => 0.5);
+  assert.deepEqual(res.matchedGenres, ['Jazz Noturno']);
+  assert.ok(res.seeds.some((s) => s.name === 'Don Toliver'));
+  assert.ok(res.seeds.length >= 6);
 });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 — 2026-12-14
+- **Tela inicial fullscreen (desconectado):** entrada limpa focada na busca por artista ou gênero, com botões **Garimpar pela busca**, **Conectar Spotify** e sugestões rápidas — sem banner preto nem barras extras antes da primeira busca.
+- **Cartões e linhas do Histórico clicáveis:** clicar em qualquer álbum (ou item do Histórico) abre a Ficha do disco com fallback automático caso falte ID do catálogo.
+- **Curadoria Top 3 nas prévias:** a ficha do disco agora destaca as **3 músicas mais curtidas do álbum** (`pickCuratedTopTracks`) ranqueadas por popularidade, com prévias de 30s.
+- **Horizontes expandido (14 territórios):** adicionados **Indie Europeu**, **Dub & Reggae**, **Neoclássico / Piano** e **Pós-Punk / New Wave** para preencher melhor a grade e ampliar buscas por gênero.
+- **Acabamento e clareza:** topo unificado quando conectado (sem botão duplicado de Configurações), passo a passo completo do Redirect URI em Configurações, setas de `<select>` com espaçamento corrigido e remoção de rótulos redundantes (como `7–10` / `1–4`) no Histórico e em Artistas.
+
 ## 1.1.0 — 2026-12-14
 - **Novo modal guiado de conexão Spotify (PKCE):** exibe a Redirect URI exata (`https://leomaiadesign.github.io/garimpo/`), link direto para o Spotify Developer Dashboard, normalização de `/index.html` e fallback de PKCE em `localStorage` para evitar erros de configuração e perda de sessão.
 - **Lista Quero ouvir (salvos):** novo botão **Salvar / Salvo** nos cartões de álbum e na ficha do disco, além do filtro **Quero ouvir** e cartões de estatística clicáveis na aba **Histórico**.

@@ -232,27 +232,206 @@ export const TERRITORIES = [
       'Common',
     ],
   },
+  {
+    id: 'indie-europeu',
+    name: 'Indie Francês, Chanson & Pop Europeu',
+    shortName: 'Indie Europeu',
+    mood: 'elegante, solar, nostálgico e cinematográfico',
+    description: 'Sintetizadores franceses, chanson moderna, grooves disco elegantes e pop europeu luminoso.',
+    overlapKeywords: ['french pop', 'french indie', 'chanson', 'indie pop', 'synthpop', 'nu disco'],
+    anchors: [
+      "L'Impératrice",
+      'Phoenix',
+      'Sébastien Tellier',
+      'La Femme',
+      'Stromae',
+      'Angèle',
+      'Parcels',
+      'Metronomy',
+      'Daft Punk',
+      'Polo & Pan',
+      'Clara Luciani',
+      'Air',
+    ],
+  },
+  {
+    id: 'dub-reggae',
+    name: 'Dub Psicodélico, Reggae Raiz & Caribe',
+    shortName: 'Dub & Reggae',
+    mood: 'grave, orgânico, ensolarado e hipnótico',
+    description: 'Graves profundos, ecos analógicos da Jamaica clássica e fusões modernas de reggae e dub.',
+    overlapKeywords: ['reggae', 'dub', 'roots reggae', 'dancehall', 'ska'],
+    anchors: [
+      'King Tubby',
+      'Augustus Pablo',
+      'Bob Marley & The Wailers',
+      'Lee "Scratch" Perry',
+      'Burning Spear',
+      'Dennis Brown',
+      'The Congos',
+      'Chronixx',
+      'Protoje',
+      'Koffee',
+      'Steel Pulse',
+      "Fat Freddy's Drop",
+    ],
+  },
+  {
+    id: 'neoclassico-piano',
+    name: 'Neoclássico, Piano Minimalista & Trilhas',
+    shortName: 'Neoclássico / Piano',
+    mood: 'silencioso, cinematográfico, denso e emocionante',
+    description: 'Piano intimista, cordas minimalistas e trilhas sonoras feitas para desacelerar ou mergulhar fundo.',
+    overlapKeywords: ['classical', 'neoclassical', 'modern classical', 'piano', 'soundtrack', 'trilha', 'instrumental'],
+    anchors: [
+      'Ólafur Arnalds',
+      'Max Richter',
+      'Ludovico Einaudi',
+      'Hania Rani',
+      'Yann Tiersen',
+      'Joep Beving',
+      'Ennio Morricone',
+      'Joe Hisaishi',
+      "Dustin O'Halloran",
+      'Kiasmos',
+      'Chilly Gonzales',
+      'Lambert',
+    ],
+  },
+  {
+    id: 'pos-punk-newwave',
+    name: 'Pós-Punk, New Wave & Indie Sombrio',
+    shortName: 'Pós-Punk / New Wave',
+    mood: 'elétrico, noturno, pulsante e visceral',
+    description: 'Baixos marcantes, guitarras cortantes e romantismo sombrio dos anos 80 aos novos nomes britânicos.',
+    overlapKeywords: ['post-punk', 'post punk', 'new wave', 'punk', 'goth', 'darkwave', 'britpop'],
+    anchors: [
+      'Joy Division',
+      'The Cure',
+      'Talking Heads',
+      'Interpol',
+      'Fontaines D.C.',
+      'The Smiths',
+      'New Order',
+      'IDLES',
+      'Depeche Mode',
+      'Tears for Fears',
+      'King Krule',
+      'The Strokes',
+    ],
+  },
 ];
 
 const DEEZER_GENRE_ID_MAP = {
   2: ['african', 'afrobeat'],
   16: ['japanese', 'city pop', 'k-indie'],
+  52: ['french pop', 'chanson'],
   71: ['latin'],
   78: ['mpb', 'brazilian'],
   79: ['samba', 'brazilian'],
   85: ['alternative rock', 'indie rock'],
+  98: ['classical', 'neoclassical'],
   106: ['electronic', 'ambient'],
   113: ['electronic', 'house'],
   116: ['rap', 'hip hop', 'trap'],
   122: ['latin', 'reggaeton'],
   129: ['jazz'],
+  144: ['reggae', 'dub'],
   152: ['rock', 'alt rock'],
   153: ['blues'],
   165: ['r&b'],
   169: ['soul', 'funk'],
+  173: ['soundtrack', 'neoclassical'],
   466: ['folk', 'indie folk'],
   472: ['brazilian hip hop', 'rap', 'funk carioca'],
 };
+
+const GENRE_TERRITORY_ALIASES = {
+  rock: 'pos-rock-folk',
+  indie: 'pos-rock-folk',
+  pop: 'indie-europeu',
+  piano: 'neoclassico-piano',
+  classica: 'neoclassico-piano',
+  trilha: 'neoclassico-piano',
+  trilhas: 'neoclassico-piano',
+  latino: 'latino-alma',
+  latina: 'latino-alma',
+  brasil: 'mpb-psicodelia',
+  brasileira: 'mpb-psicodelia',
+  japao: 'asia-citypop',
+  asia: 'asia-citypop',
+  africa: 'africa-groove',
+  eletronica: 'eletronica-cinema',
+  punk: 'pos-punk-newwave',
+  reggae: 'dub-reggae',
+  dub: 'dub-reggae',
+};
+
+function findMatchingTerritory(rawToken) {
+  const norm = normalizeText(rawToken);
+  if (!norm || norm.length < 2) return null;
+
+  const aliasId = GENRE_TERRITORY_ALIASES[norm];
+  if (aliasId) return getTerritoryById(aliasId);
+
+  for (const territory of TERRITORIES) {
+    const idNorm = normalizeText(territory.id);
+    const shortNorm = normalizeText(territory.shortName);
+    const nameNorm = normalizeText(territory.name);
+    if (norm === idNorm || norm === shortNorm || norm === nameNorm) return territory;
+    if (norm.length >= 3 && (shortNorm.includes(norm) || nameNorm.includes(norm))) return territory;
+
+    for (const kw of territory.overlapKeywords) {
+      const kwNorm = normalizeText(kw);
+      if (norm === kwNorm || (norm.length >= 4 && kwNorm.includes(norm))) {
+        return territory;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Expand a comma-separated list of artist names OR music genres (e.g. "Jazz, Don Toliver")
+ * into seed artists usable by `buildTasteGraph`.
+ */
+export function expandArtistsOrGenres(rawInput, rng = Math.random) {
+  const tokens = String(rawInput || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const seedNames = [];
+  const seen = new Set();
+  const matchedGenres = [];
+
+  const addSeed = (name) => {
+    const norm = normalizeText(name);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    seedNames.push(name);
+  };
+
+  for (const token of tokens) {
+    const territory = findMatchingTerritory(token);
+    if (territory) {
+      matchedGenres.push(territory.shortName);
+      const picked = shuffleArray(territory.anchors, rng).slice(0, 5);
+      for (const anchor of picked) addSeed(anchor);
+    } else {
+      addSeed(token);
+    }
+  }
+
+  return {
+    seeds: seedNames.slice(0, 15).map((name, idx) => ({
+      name,
+      rank: idx + 1,
+      weight: 1 / Math.sqrt(idx + 1),
+    })),
+    matchedGenres: Array.from(new Set(matchedGenres)),
+  };
+}
 
 /**
  * Infer user genres from their top artists' Deezer albums as a resilient fallback
@@ -523,6 +702,7 @@ export async function discoverHorizontes({
         genres: details?.genres || [],
         label: details?.label || '',
         topTracks: details?.topTracks || [],
+        curatedTracks: details?.curatedTracks || [],
         featuredArtists: details?.featuredArtists || [],
         tracks: details?.tracks || [],
       };

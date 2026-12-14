@@ -242,6 +242,7 @@ async function enrichAlbums(items, {
         genres: details?.genres || [],
         label: details?.label || '',
         topTracks: details?.topTracks || [],
+        curatedTracks: details?.curatedTracks || [],
         featuredArtists: details?.featuredArtists || [],
         tracks: details?.tracks || [],
       };

@@ -46,6 +46,39 @@ export function extractAlbumHighlights(tracks, primaryArtistName = '') {
   };
 }
 
+/**
+ * Pick the top N most popular tracks in an album (by Deezer rank),
+ * preferring playable 30s previews first and deduplicating repeated titles.
+ */
+export function pickCuratedTopTracks(tracks, limit = 3) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+
+  const deduped = [];
+  const seen = new Set();
+  const sorted = [...tracks]
+    .filter((t) => t?.title)
+    .sort((a, b) => (b.rank || 0) - (a.rank || 0));
+
+  for (const t of sorted) {
+    const baseTitle = String(t.title)
+      .replace(/\s*[\(\[](?:feat\.?|ft\.?|with|com)\s+[^\)\]]+[\)\]]/gi, '')
+      .trim();
+    const key = normalizeText(baseTitle || t.title);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push({
+      title: String(t.title).trim(),
+      rank: Number(t.rank || 0),
+      duration: Number(t.duration || 0),
+      preview: String(t.preview || ''),
+    });
+  }
+
+  const playable = deduped.filter((t) => Boolean(t.preview));
+  const nonPlayable = deduped.filter((t) => !t.preview);
+  return [...playable, ...nonPlayable].slice(0, limit);
+}
+
 function stripLeadingArticle(norm) {
   return norm.replace(/^(?:the|a|o|os|as|los|las|le|la|les)\s+/, '').trim();
 }
@@ -314,7 +347,7 @@ export class DeezerClient {
   }
 
   async getAlbumDetails(albumId) {
-    const cacheKey = `deezer:album-detail:v2:${albumId}`;
+    const cacheKey = `deezer:album-detail:v3:${albumId}`;
     if (this.cache) {
       const cached = this.cache.get(cacheKey);
       if (cached !== undefined) return cached;
@@ -324,6 +357,7 @@ export class DeezerClient {
       const data = await this.fetchJson(`/album/${albumId}`, null, 0);
       const tracks = data.tracks?.data || [];
       const { topTracks, featuredArtists } = extractAlbumHighlights(tracks, data.artist?.name || '');
+      const curatedTracks = pickCuratedTopTracks(tracks, 3);
       const details = {
         id: data.id,
         cover: data.cover_big || data.cover_xl || data.cover_medium || data.cover || '',
@@ -334,8 +368,9 @@ export class DeezerClient {
         label: data.label || '',
         genres: (data.genres?.data || []).map((g) => g.name).filter(Boolean),
         topTracks,
+        curatedTracks,
         featuredArtists,
-        tracks: tracks.slice(0, 12).map((t) => ({
+        tracks: tracks.slice(0, 20).map((t) => ({
           title: t.title,
           rank: t.rank || 0,
           duration: t.duration || 0,
