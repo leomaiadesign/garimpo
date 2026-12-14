@@ -1,0 +1,1924 @@
+import { APP_NAME, APP_VERSION } from './version.js';
+import {
+  DEFAULT_MAX_DAILY_APPEARANCES,
+  WebDiskCache,
+  clearWebDailyImpressions,
+  clearWebHistory,
+  clearWebTokens,
+  ensureSeeded,
+  exportBackupPayload,
+  importBackupPayload,
+  loadWebAiUsage,
+  loadWebConfig,
+  loadWebDailyImpressions,
+  loadWebHistory,
+  markWebAlbum,
+  recordWebDailyImpressions,
+  removeWebAlbum,
+  saveWebConfig,
+} from './storage.js';
+import { WebDeezerClient } from './deezer-web.js';
+import {
+  WebSpotifyClient,
+  getWebRedirectUri,
+  handleSpotifyCallbackIfPresent,
+  openSpotifyUrl,
+  startSpotifyLogin,
+} from './spotify-web.js';
+import { getWebAlbumLore, testGeminiApiKey } from './lore-web.js';
+import { normalizeText } from '../src/filters.js';
+import {
+  extractProfileFeedback,
+  getRatingMeta,
+  mergeRatedSeeds,
+} from '../src/profile.js';
+import {
+  buildTasteGraph,
+  discoverEssenciais,
+  discoverLadoB,
+  discoverLancamentos,
+} from '../src/discovery.js';
+import {
+  TERRITORIES,
+  discoverHorizontes,
+  getTerritoryById,
+  inferUserGenresFromSeeds,
+} from '../src/horizons.js';
+
+ensureSeeded();
+
+const cache = new WebDiskCache();
+const deezer = new WebDeezerClient({ cache, useCache: true });
+const spotify = new WebSpotifyClient({ cache });
+
+const RANGE_LABELS = {
+  short: '4 semanas',
+  medium: '6 meses',
+  long: 'Geral',
+  all: 'Combinado',
+};
+
+const DAYS_OPTIONS = [90, 180, 365];
+
+const state = {
+  tab: 'descobrir', // 'descobrir' | 'horizontes' | 'buscar' | 'historico' | 'artistas'
+  connected: spotify.isAuthenticated(),
+  userProfile: null,
+
+  // Descobrir state
+  discoverMode: 'tudo', // 'tudo' | 'essenciais' | 'lancamentos' | 'lado-b'
+  range: 'medium',
+  days: 180,
+  manualArtists: '',
+  discoverLoading: false,
+  discoverStatus: '',
+  discoverError: '',
+  discoverData: null, // { sourceLabel, seeds, savedFilteredCount, sections }
+
+  // Horizontes state
+  territoryId: null, // null = Opostos mix
+  horizonsLoading: false,
+  horizonsStatus: '',
+  horizonsError: '',
+  horizonsData: null,
+
+  // Buscar state
+  searchQuery: '',
+  searchLoading: false,
+  searchSearchedOnce: false,
+  searchResults: [],
+
+  // Historico state
+  historyFilter: 'all', // 'all' | 'perfil' | 'ouvido' | 'evitado' | 'ignorado'
+  historyQuery: '',
+
+  // Artistas state
+  artistsLoading: false,
+  artistsError: '',
+  topArtists: [],
+
+  // Album Lore cache in-memory for quick card/modal updates
+  loreByKey: new Map(),
+  loreLoadingKeys: new Set(),
+
+  // Modals
+  loreModalAlbum: null,
+  rateModal: null, // { album, score }
+  settingsOpen: false,
+  settingsTestingAi: false,
+  settingsAiMessage: '',
+
+  // Audio preview state
+  playingPreviewUrl: '',
+
+  // Toast
+  toast: null,
+};
+
+let audioEl = null;
+let toastTimer = null;
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDuration(seconds) {
+  if (!seconds || seconds <= 0) return '';
+  const totalMin = Math.round(seconds / 60);
+  if (totalMin < 60) return `${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m > 0 ? `${h}h ${m}min` : `${h}h`;
+}
+
+function formatFans(nbFan) {
+  if (!nbFan || nbFan <= 0) return '';
+  if (nbFan >= 1_000_000) return `${(nbFan / 1_000_000).toFixed(1).replace('.', ',')}M fãs`;
+  if (nbFan >= 1_000) return `${(nbFan / 1_000).toFixed(1).replace('.', ',')}k fãs`;
+  return `${nbFan} fãs`;
+}
+
+function formatDateBR(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate || '';
+  const [y, m, d] = isoDate.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function showToast(text) {
+  if (toastTimer) window.clearTimeout(toastTimer);
+  state.toast = text;
+  render();
+  toastTimer = window.setTimeout(() => {
+    state.toast = null;
+    render();
+  }, 3200);
+}
+
+function stopAudioPreview() {
+  if (audioEl) {
+    try {
+      audioEl.pause();
+      audioEl.src = '';
+    } catch {
+      // ignore
+    }
+  }
+  state.playingPreviewUrl = '';
+}
+
+function toggleAudioPreview(previewUrl) {
+  if (!previewUrl) return;
+  if (state.playingPreviewUrl === previewUrl) {
+    stopAudioPreview();
+    render();
+    return;
+  }
+
+  stopAudioPreview();
+  if (!audioEl) {
+    audioEl = new Audio();
+    audioEl.addEventListener('ended', () => {
+      state.playingPreviewUrl = '';
+      render();
+    });
+  }
+  audioEl.src = previewUrl;
+  state.playingPreviewUrl = previewUrl;
+  audioEl.play().catch(() => {
+    state.playingPreviewUrl = '';
+    showToast('Não foi possível reproduzir a prévia de áudio.');
+  });
+  render();
+}
+
+function parseManualArtists(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((name, idx) => ({
+      name,
+      rank: idx + 1,
+      weight: 1 / Math.sqrt(idx + 1),
+    }));
+}
+
+function findAlbumByKey(albumKey) {
+  if (state.discoverData?.sections) {
+    for (const sec of state.discoverData.sections) {
+      const found = sec.albums.find((a) => a.albumKey === albumKey);
+      if (found) return found;
+    }
+  }
+  if (state.horizonsData?.albums) {
+    const found = state.horizonsData.albums.find((a) => a.albumKey === albumKey);
+    if (found) return found;
+  }
+  const fromSearch = state.searchResults.find((a) => a.albumKey === albumKey);
+  if (fromSearch) return fromSearch;
+  const histItem = loadWebHistory().items[albumKey];
+  if (histItem) return { albumKey, ...histItem };
+  return null;
+}
+
+function formatAlbumReason(album) {
+  if (album.mode === 'essenciais') {
+    const seeds = (album.connectedSeeds || []).slice(0, 4).join(' + ');
+    if (album.overlapCount > 1) {
+      return `Conecta ${album.overlapCount} favoritos: ${seeds}`;
+    }
+    return seeds ? `Similar a ${seeds}` : 'Álbum essencial de artista parecido';
+  }
+  if (album.mode === 'lancamentos') {
+    const when = formatDateBR(album.releaseDate);
+    if (album.origin === 'your_artist') return `Seu artista · ${when}`;
+    if (album.origin === 'followed') return `Você segue · ${when}`;
+    const seeds = (album.connectedSeeds || []).slice(0, 3).join(' + ');
+    return `Similar a ${seeds} · ${when}`;
+  }
+  if (album.mode === 'lado-b') {
+    const fans = formatFans(album.artistFans);
+    const fanSuffix = fans ? ` (${fans})` : '';
+    if (album.discoveryType === 'second_hop') {
+      const bridges = (album.bridges || []).slice(0, 2).join(', ');
+      const origins = (album.originSeeds || []).slice(0, 3).join(', ');
+      return `2º grau via ${bridges} ← ${origins}${fanSuffix}`;
+    }
+    const origins = (album.originSeeds || []).slice(0, 3).join(' + ');
+    return `Joia rara ligada a ${origins}${fanSuffix}`;
+  }
+  if (album.mode === 'horizontes') {
+    const via = album.viaAnchor ? ` (via ${album.viaAnchor})` : '';
+    return `${album.territoryName}${via} · ${album.territoryMood}`;
+  }
+  return '';
+}
+
+function getModeBadge(album) {
+  if (album.mode === 'essenciais') return { label: 'Essencial', cls: 'badge-outline' };
+  if (album.mode === 'lancamentos') return { label: 'Lançamento', cls: 'badge-filled' };
+  if (album.mode === 'lado-b') return { label: 'Lado B', cls: 'badge-subtle' };
+  if (album.mode === 'horizontes') return { label: album.territoryShortName || 'Horizonte', cls: 'badge-ember' };
+  return { label: 'Álbum', cls: 'badge-outline' };
+}
+
+// --- Data Actions ---
+
+async function refreshUserProfile() {
+  state.connected = spotify.isAuthenticated();
+  if (!state.connected) {
+    state.userProfile = null;
+    return;
+  }
+  try {
+    state.userProfile = await spotify.getMe();
+  } catch {
+    state.userProfile = null;
+  }
+}
+
+async function runDiscover({ force = false } = {}) {
+  if (state.discoverLoading) return;
+  const hasManual = Boolean(state.manualArtists.trim());
+  if (!hasManual && !spotify.isAuthenticated()) {
+    return;
+  }
+
+  state.discoverLoading = true;
+  state.discoverError = '';
+  state.discoverStatus = 'Preparando seu garimpo...';
+  if (force) state.discoverData = null;
+  render();
+
+  try {
+    const history = loadWebHistory();
+    const excludedAlbumKeys = new Set(Object.keys(history.items));
+    const { boostedSeeds, dislikedArtistNames } = extractProfileFeedback(history.items);
+    const dailyImpressions = loadWebDailyImpressions();
+
+    let seeds = [];
+    let allKnownTopNames = [];
+    let followedArtists = [];
+    let sourceLabel = '';
+
+    if (hasManual) {
+      seeds = parseManualArtists(state.manualArtists).slice(0, 15);
+      allKnownTopNames = seeds.map((s) => s.name);
+      sourceLabel = seeds.length === 1 ? `Foco em ${seeds[0].name}` : 'Modo manual';
+    } else {
+      state.discoverStatus = `Lendo seus top artistas no Spotify (${RANGE_LABELS[state.range]})...`;
+      render();
+
+      const [me, allTop, followed, savedKeys] = await Promise.all([
+        spotify.getMe(),
+        spotify.getTopArtists({ range: state.range, limit: 50 }),
+        spotify.getFollowedArtists({ max: 60 }),
+        spotify.getSavedAlbumKeys({ max: 400 }),
+      ]);
+
+      state.userProfile = me;
+      if (!allTop || allTop.length === 0) {
+        throw new Error('O Spotify não retornou top artistas neste período. Tente outro período ou use artistas manuais.');
+      }
+
+      seeds = mergeRatedSeeds(allTop.slice(0, 15), boostedSeeds, 6);
+      allKnownTopNames = allTop.map((a) => a.name);
+      followedArtists = followed;
+      for (const k of savedKeys) excludedAlbumKeys.add(k);
+      const extraRated = Math.max(0, seeds.length - Math.min(15, allTop.length));
+      const ratedNote = extraRated > 0 ? ` · +${extraRated} do seu perfil` : '';
+      sourceLabel = `${me.display_name || me.id} · ${RANGE_LABELS[state.range]}${ratedNote}`;
+    }
+
+    const graph = await buildTasteGraph({
+      seeds,
+      allKnownTopNames,
+      followedArtists,
+      dislikedArtistNames: hasManual ? new Set() : dislikedArtistNames,
+      deezer,
+      onProgress: (msg) => {
+        state.discoverStatus = msg;
+        const statusEl = document.getElementById('discover-progress');
+        if (statusEl) statusEl.textContent = msg;
+      },
+    });
+
+    if (graph.resolvedSeeds.length === 0) {
+      throw new Error('Não encontramos nenhum dos artistas base no catálogo do Deezer.');
+    }
+
+    const mode = state.discoverMode;
+    const limit = mode === 'tudo' ? 4 : 9;
+    const sections = [];
+    let essenciais = [];
+
+    if (mode === 'essenciais' || mode === 'tudo') {
+      essenciais = await discoverEssenciais(graph, {
+        deezer,
+        spotify: spotify.isAuthenticated() ? spotify : null,
+        limit,
+        excludedAlbumKeys,
+        dailyImpressions,
+        maxDailyAppearances: DEFAULT_MAX_DAILY_APPEARANCES,
+        resolveSpotifyLinks: spotify.isAuthenticated(),
+        onProgress: (msg) => {
+          state.discoverStatus = msg;
+          const statusEl = document.getElementById('discover-progress');
+          if (statusEl) statusEl.textContent = msg;
+        },
+      });
+      sections.push({
+        key: 'essenciais',
+        title: 'Essenciais',
+        subtitle: 'Álbuns marcantes de artistas parecidos cruzando seus favoritos',
+        albums: essenciais,
+      });
+    }
+
+    if (mode === 'lancamentos' || mode === 'tudo') {
+      const lancamentos = await discoverLancamentos(graph, {
+        deezer,
+        spotify: spotify.isAuthenticated() ? spotify : null,
+        limit,
+        days: state.days,
+        excludedAlbumKeys,
+        dailyImpressions,
+        maxDailyAppearances: DEFAULT_MAX_DAILY_APPEARANCES,
+        resolveSpotifyLinks: spotify.isAuthenticated(),
+        onProgress: (msg) => {
+          state.discoverStatus = msg;
+          const statusEl = document.getElementById('discover-progress');
+          if (statusEl) statusEl.textContent = msg;
+        },
+      });
+      sections.push({
+        key: 'lancamentos',
+        title: 'Lançamentos recentes',
+        subtitle: `Últimos ${state.days} dias entre seus artistas e similares`,
+        albums: lancamentos,
+      });
+    }
+
+    if (mode === 'lado-b' || mode === 'tudo') {
+      const extraExcludedAlbums = new Set(excludedAlbumKeys);
+      const extraExcludedArtists = new Set();
+      for (const al of essenciais) {
+        extraExcludedAlbums.add(al.albumKey);
+        extraExcludedArtists.add(al.artistId);
+      }
+
+      const ladoB = await discoverLadoB(graph, {
+        deezer,
+        spotify: spotify.isAuthenticated() ? spotify : null,
+        limit,
+        excludedAlbumKeys: extraExcludedAlbums,
+        excludedArtistIds: extraExcludedArtists,
+        dailyImpressions,
+        maxDailyAppearances: DEFAULT_MAX_DAILY_APPEARANCES,
+        resolveSpotifyLinks: spotify.isAuthenticated(),
+        onProgress: (msg) => {
+          state.discoverStatus = msg;
+          const statusEl = document.getElementById('discover-progress');
+          if (statusEl) statusEl.textContent = msg;
+        },
+      });
+      sections.push({
+        key: 'lado-b',
+        title: 'Lado B · Fora da bolha',
+        subtitle: 'Descobertas menos óbvias em 2º grau e joias raras',
+        albums: ladoB,
+      });
+    }
+
+    const flatAlbums = sections.flatMap((s) => s.albums);
+    recordWebDailyImpressions(flatAlbums);
+    cache.flush();
+
+    state.discoverData = {
+      sourceLabel,
+      seeds: graph.resolvedSeeds.map((s) => s.name),
+      savedFilteredCount: excludedAlbumKeys.size,
+      sections,
+    };
+  } catch (err) {
+    state.discoverError = err.message || 'Erro ao gerar recomendações.';
+  } finally {
+    state.discoverLoading = false;
+    state.discoverStatus = '';
+    cache.flush();
+    render();
+  }
+}
+
+async function runHorizons() {
+  if (state.horizonsLoading) return;
+  state.horizonsLoading = true;
+  state.horizonsError = '';
+  state.horizonsStatus = 'Mapeando mundos sonoros opostos ao seu perfil...';
+  render();
+
+  try {
+    const history = loadWebHistory();
+    const excludedAlbumKeys = new Set(Object.keys(history.items));
+    const { boostedSeeds, dislikedArtistNames } = extractProfileFeedback(history.items);
+    const dailyImpressions = loadWebDailyImpressions();
+
+    let userGenres = [];
+    let knownArtistNames = new Set([
+      ...boostedSeeds.map((a) => a.name),
+      ...Array.from(dislikedArtistNames),
+    ].map(normalizeText).filter(Boolean));
+
+    if (spotify.isAuthenticated()) {
+      try {
+        const [allTop, followed, savedKeys] = await Promise.all([
+          spotify.getTopArtists({ range: state.range, limit: 40 }),
+          spotify.getFollowedArtists({ max: 60 }),
+          spotify.getSavedAlbumKeys({ max: 400 }),
+        ]);
+        for (const k of savedKeys) excludedAlbumKeys.add(k);
+        for (const a of allTop) {
+          knownArtistNames.add(normalizeText(a.name));
+          if (a.genres?.length) userGenres.push(...a.genres);
+        }
+        for (const f of followed) knownArtistNames.add(normalizeText(f.name));
+
+        if (!state.territoryId && allTop.length > 0 && userGenres.length < 3) {
+          state.horizonsStatus = 'Analisando seu perfil musical para escolher oposição de gêneros...';
+          const statusEl = document.getElementById('horizons-progress');
+          if (statusEl) statusEl.textContent = state.horizonsStatus;
+          const inferred = await inferUserGenresFromSeeds(allTop.slice(0, 10), deezer, 10);
+          userGenres.push(...inferred);
+        }
+      } catch {
+        // Continue with open territory discovery even if Spotify lookup hiccups
+      }
+    }
+
+    const res = await discoverHorizontes({
+      userGenres,
+      knownArtistNames,
+      excludedAlbumKeys,
+      dailyImpressions,
+      maxDailyAppearances: DEFAULT_MAX_DAILY_APPEARANCES,
+      territoryId: state.territoryId,
+      deezer,
+      spotify: spotify.isAuthenticated() ? spotify : null,
+      limit: 9,
+      resolveSpotifyLinks: spotify.isAuthenticated(),
+      onProgress: (msg) => {
+        state.horizonsStatus = msg;
+        const statusEl = document.getElementById('horizons-progress');
+        if (statusEl) statusEl.textContent = msg;
+      },
+    });
+
+    recordWebDailyImpressions(res.albums);
+    cache.flush();
+    state.horizonsData = res;
+  } catch (err) {
+    state.horizonsError = err.message || 'Erro ao explorar Horizontes.';
+  } finally {
+    state.horizonsLoading = false;
+    state.horizonsStatus = '';
+    cache.flush();
+    render();
+  }
+}
+
+async function runAlbumSearch(query) {
+  const clean = String(query || '').trim();
+  state.searchQuery = clean;
+  if (!clean) return;
+
+  state.searchLoading = true;
+  state.searchSearchedOnce = true;
+  render();
+
+  try {
+    const basic = await deezer.searchAlbums(clean, 15);
+    state.searchResults = basic;
+    cache.flush();
+  } catch {
+    state.searchResults = [];
+    showToast('Erro ao buscar no catálogo do Deezer.');
+  } finally {
+    state.searchLoading = false;
+    render();
+  }
+}
+
+async function loadTopArtistsTab() {
+  if (!spotify.isAuthenticated()) {
+    state.topArtists = [];
+    return;
+  }
+  state.artistsLoading = true;
+  state.artistsError = '';
+  render();
+  try {
+    state.topArtists = await spotify.getTopArtists({ range: state.range, limit: 24 });
+    cache.flush();
+  } catch (err) {
+    state.artistsError = err.message || 'Erro ao ler top artistas do Spotify.';
+  } finally {
+    state.artistsLoading = false;
+    render();
+  }
+}
+
+async function ensureAlbumEnriched(album) {
+  let target = album;
+  if (target.deezerAlbumId && (!target.tracks?.length || !target.year || !target.duration)) {
+    const details = await deezer.getAlbumDetails(target.deezerAlbumId);
+    const spotifyLink = spotify.isAuthenticated() && !target.spotifyExactMatch
+      ? await spotify.findAlbumUrl(target.artist, target.title)
+      : { url: target.spotifyUrl, exact: Boolean(target.spotifyExactMatch) };
+    cache.flush();
+    target = {
+      ...target,
+      cover: details?.cover || target.cover || '',
+      year: details?.release_date ? details.release_date.slice(0, 4) : target.year || '',
+      duration: details?.duration || target.duration || 0,
+      nbTracks: details?.nb_tracks || target.nbTracks || 0,
+      genres: details?.genres || target.genres || [],
+      label: details?.label || target.label || '',
+      topTracks: details?.topTracks || target.topTracks || [],
+      featuredArtists: details?.featuredArtists || target.featuredArtists || [],
+      tracks: details?.tracks || target.tracks || [],
+      spotifyUrl: spotifyLink.url || target.spotifyUrl,
+      spotifyExactMatch: spotifyLink.exact,
+    };
+  }
+  return target;
+}
+
+async function openLoreModal(album) {
+  state.loreModalAlbum = album;
+  render();
+
+  const enriched = await ensureAlbumEnriched(album);
+  if (state.loreModalAlbum?.albumKey === album.albumKey) {
+    state.loreModalAlbum = enriched;
+    render();
+  }
+
+  if (!state.loreByKey.has(enriched.albumKey)) {
+    state.loreLoadingKeys.add(enriched.albumKey);
+    render();
+    try {
+      const cfg = loadWebConfig();
+      const lore = await getWebAlbumLore(enriched, {
+        cache,
+        geminiApiKey: cfg.geminiApiKey || null,
+      });
+      if (lore) state.loreByKey.set(enriched.albumKey, lore);
+    } finally {
+      state.loreLoadingKeys.delete(enriched.albumKey);
+      render();
+    }
+  }
+}
+
+async function openRateModal(album) {
+  const existing = loadWebHistory().items[album.albumKey];
+  state.rateModal = {
+    album,
+    score: existing?.rating || 7,
+    alreadyMarked: Boolean(existing),
+  };
+  render();
+
+  const enriched = await ensureAlbumEnriched(album);
+  if (state.rateModal?.album?.albumKey === album.albumKey) {
+    state.rateModal.album = enriched;
+    render();
+  }
+}
+
+function confirmRateModal({ withRating = true } = {}) {
+  if (!state.rateModal) return;
+  const { album, score } = state.rateModal;
+
+  markWebAlbum(album.albumKey, {
+    title: album.title,
+    artist: album.artist,
+    year: album.year || '',
+    cover: album.cover || '',
+    status: 'ouvido',
+    ...(withRating ? { rating: score } : {}),
+  });
+
+  state.rateModal = null;
+
+  if (withRating) {
+    const meta = getRatingMeta(score);
+    if (meta.impact === 'positive') {
+      showToast(`${score}/10 (${meta.label}) — ${album.artist} entrou no seu perfil musical!`);
+    } else if (meta.impact === 'negative') {
+      showToast(`${score}/10 (${meta.label}) — Vamos evitar novos discos de ${album.artist}.`);
+    } else {
+      showToast(`${score}/10 (${meta.label}) — Salvo no seu histórico.`);
+    }
+  } else {
+    showToast(`Marcado como ouvido: ${album.title}`);
+  }
+  render();
+}
+
+function ignoreAlbumAction(album) {
+  markWebAlbum(album.albumKey, {
+    title: album.title,
+    artist: album.artist,
+    year: album.year || '',
+    cover: album.cover || '',
+    status: 'ignorado',
+  });
+  showToast(`Ignorado: ${album.title} (oculto das próximas buscas)`);
+  render();
+}
+
+function openAlbumOnSpotify(album) {
+  const cfg = loadWebConfig();
+  const url = album.spotifyUrl || `https://open.spotify.com/search/${encodeURIComponent(`${album.artist} ${album.title}`)}/albums`;
+  openSpotifyUrl(url, Boolean(cfg.preferSpotifyApp));
+}
+
+// --- Rendering ---
+
+function renderAlbumCard(album) {
+  const history = loadWebHistory().items;
+  const hist = history[album.albumKey];
+  const badge = getModeBadge(album);
+  const lore = state.loreByKey.get(album.albumKey);
+  const metaParts = [
+    album.year,
+    album.genres?.[0],
+    album.nbTracks ? `${album.nbTracks} faixas` : '',
+    formatDuration(album.duration),
+  ].filter(Boolean);
+
+  const ratingTag = hist?.rating
+    ? `<span class="badge ${hist.rating >= 8 ? 'badge-ember' : 'badge-filled'}">${hist.rating}/10</span>`
+    : hist?.status === 'ouvido'
+      ? '<span class="badge badge-filled">Ouvido</span>'
+      : hist?.status === 'ignorado'
+        ? '<span class="badge badge-subtle">Ignorado</span>'
+        : '';
+
+  const coverHtml = album.cover
+    ? `<img class="album-cover" src="${escapeHtml(album.cover)}" alt="Capa de ${escapeHtml(album.title)}" loading="lazy" />`
+    : `<div class="album-cover-fallback">${escapeHtml(album.title)}</div>`;
+
+  const loreSnippet = lore?.text
+    ? `<div class="album-lore-snippet">${escapeHtml(lore.text)}</div>`
+    : '';
+
+  return `
+    <article class="album-card" data-album-key="${escapeHtml(album.albumKey)}">
+      <div class="album-cover-wrap">${coverHtml}</div>
+      <div class="album-body">
+        <div class="album-tags">
+          <span class="badge ${badge.cls}">${escapeHtml(badge.label)}</span>
+          ${album.year ? `<span class="badge badge-outline">${escapeHtml(album.year)}</span>` : ''}
+          ${ratingTag}
+        </div>
+        <h3 class="album-title">${escapeHtml(album.title)}</h3>
+        <p class="album-artist">${escapeHtml(album.artist)}</p>
+        <p class="album-reason">${escapeHtml(formatAlbumReason(album))}</p>
+        ${metaParts.length ? `<div class="album-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
+        ${loreSnippet}
+        <div class="album-actions">
+          <button class="btn btn-primary btn-sm" data-action="spotify" data-key="${escapeHtml(album.albumKey)}">Spotify</button>
+          <button class="btn btn-neutral btn-sm" data-action="lore" data-key="${escapeHtml(album.albumKey)}">Lore</button>
+          <button class="btn btn-neutral btn-sm" data-action="rate" data-key="${escapeHtml(album.albumKey)}">${hist?.rating ? `${hist.rating}/10` : 'Avaliar'}</button>
+          <button class="btn btn-ghost btn-icon" title="Ignorar álbum" data-action="ignore" data-key="${escapeHtml(album.albumKey)}">×</button>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderSkeletonGrid(count = 6) {
+  return `
+    <div class="album-grid">
+      ${Array.from({ length: count }, () => `
+        <div class="skeleton-card">
+          <div class="skeleton-box" style="aspect-ratio:1/1;width:100%;"></div>
+          <div style="padding:24px;display:flex;flex-direction:column;gap:10px;">
+            <div class="skeleton-box" style="height:22px;width:90px;border-radius:12px;"></div>
+            <div class="skeleton-box" style="height:24px;width:78%;border-radius:10px;"></div>
+            <div class="skeleton-box" style="height:16px;width:52%;border-radius:8px;"></div>
+            <div class="skeleton-box" style="height:38px;width:100%;border-radius:14px;margin-top:8px;"></div>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderDiscoverTab() {
+  const daily = loadWebDailyImpressions();
+  const seenToday = Object.keys(daily.albums || {}).length;
+  const histCount = Object.keys(loadWebHistory().items).length;
+
+  const modes = [
+    { id: 'tudo', label: 'Tudo' },
+    { id: 'essenciais', label: 'Essenciais' },
+    { id: 'lancamentos', label: 'Lançamentos' },
+    { id: 'lado-b', label: 'Lado B' },
+  ];
+
+  const connectOrManualHtml = !state.connected
+    ? `
+      <div class="connect-banner">
+        <div>
+          <h2>Conecte seu Spotify ou garimpe por artistas</h2>
+          <p>Puxe automaticamente seus artistas mais ouvidos, ou digite 2–5 artistas favoritos abaixo para começar na hora.</p>
+        </div>
+        <div class="connect-banner-actions">
+          <form class="manual-bar" id="manual-discover-form">
+            <input class="input" id="manual-artists-input" type="text" placeholder="Ex: Don Toliver, Future, Milo J, Beach House" value="${escapeHtml(state.manualArtists)}" />
+            <button class="btn btn-ghost" type="submit">Garimpar</button>
+          </form>
+          <button class="btn btn-primary" data-action="connect-spotify">Conectar Spotify</button>
+        </div>
+      </div>
+    `
+    : '';
+
+  let contentHtml = '';
+  if (state.discoverLoading) {
+    contentHtml = `
+      <div class="toolbar">
+        <span id="discover-progress" style="font-size:14px;color:var(--color-iron);">${escapeHtml(state.discoverStatus)}</span>
+        <span class="badge badge-outline">Buscando novidades</span>
+      </div>
+      ${renderSkeletonGrid(6)}
+    `;
+  } else if (state.discoverError) {
+    contentHtml = `
+      <div class="empty-card">
+        <h3>Não foi possível completar a busca</h3>
+        <p>${escapeHtml(state.discoverError)}</p>
+        <button class="btn btn-primary" data-action="refresh-discover">Tentar novamente</button>
+      </div>
+    `;
+  } else if (!state.discoverData) {
+    contentHtml = `
+      <div class="empty-card">
+        <h3>Pronto para garimpar</h3>
+        <p>Conecte sua conta do Spotify ou digite alguns artistas acima para gerar recomendações com rotação diária.</p>
+      </div>
+    `;
+  } else {
+    contentHtml = state.discoverData.sections
+      .map((sec) => {
+        if (!sec.albums.length) {
+          return `
+            <section class="section-block">
+              <div class="section-head">
+                <h2 class="section-title">${escapeHtml(sec.title)}</h2>
+                <p class="section-sub">${escapeHtml(sec.subtitle)}</p>
+              </div>
+              <div class="empty-card">
+                <p style="margin-bottom:0;">Nenhum álbum encontrado com os filtros atuais. Tente ampliar o período ou os dias.</p>
+              </div>
+            </section>
+          `;
+        }
+        return `
+          <section class="section-block">
+            <div class="section-head">
+              <h2 class="section-title">${escapeHtml(sec.title)}</h2>
+              <p class="section-sub">${escapeHtml(sec.subtitle)}</p>
+            </div>
+            <div class="album-grid">
+              ${sec.albums.map(renderAlbumCard).join('')}
+            </div>
+          </section>
+        `;
+      })
+      .join('');
+  }
+
+  return `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Descobrir álbuns</h1>
+        <p class="view-subtitle">
+          ${state.discoverData
+            ? `Base: ${escapeHtml(state.discoverData.seeds.slice(0, 6).join(', '))}${state.discoverData.seeds.length > 6 ? ` +${state.discoverData.seeds.length - 6}` : ''}`
+            : 'Álbuns inteiros filtrados pelo seu histórico, com rotação diária de novidades.'}
+        </p>
+      </div>
+      <div class="view-meta-strip">
+        <span class="badge badge-outline">${histCount} no histórico</span>
+        <span class="badge badge-subtle">${seenToday} vistos hoje (máx. ${DEFAULT_MAX_DAILY_APPEARANCES}x)</span>
+      </div>
+    </div>
+
+    ${connectOrManualHtml}
+
+    <div class="toolbar">
+      <div class="segmented">
+        ${modes.map((m) => `
+          <button class="seg-btn ${state.discoverMode === m.id ? 'is-active' : ''}" data-action="set-mode" data-mode="${m.id}">
+            ${escapeHtml(m.label)}
+          </button>
+        `).join('')}
+      </div>
+      <div class="toolbar-right">
+        <select class="select" id="range-select" aria-label="Período do Spotify">
+          ${Object.entries(RANGE_LABELS).map(([k, label]) => `
+            <option value="${k}" ${state.range === k ? 'selected' : ''}>Período: ${escapeHtml(label)}</option>
+          `).join('')}
+        </select>
+        ${state.discoverMode === 'tudo' || state.discoverMode === 'lancamentos' ? `
+          <select class="select" id="days-select" aria-label="Janela de lançamentos">
+            ${DAYS_OPTIONS.map((d) => `
+              <option value="${d}" ${state.days === d ? 'selected' : ''}>Últimos ${d} dias</option>
+            `).join('')}
+          </select>
+        ` : ''}
+        <button class="btn btn-primary" data-action="refresh-discover" ${state.discoverLoading ? 'disabled' : ''}>
+          Atualizar novidades
+        </button>
+      </div>
+    </div>
+
+    ${contentHtml}
+  `;
+}
+
+function renderHorizontesTab() {
+  const activeTerr = state.territoryId ? getTerritoryById(state.territoryId) : null;
+
+  let bodyHtml = '';
+  if (state.horizonsLoading) {
+    bodyHtml = `
+      <div class="toolbar">
+        <span id="horizons-progress" style="font-size:14px;color:var(--color-iron);">${escapeHtml(state.horizonsStatus)}</span>
+        <span class="badge badge-ember">Explorando</span>
+      </div>
+      ${renderSkeletonGrid(6)}
+    `;
+  } else if (state.horizonsError) {
+    bodyHtml = `
+      <div class="empty-card">
+        <h3>Erro ao carregar Horizontes</h3>
+        <p>${escapeHtml(state.horizonsError)}</p>
+        <button class="btn btn-primary" data-action="refresh-horizons">Tentar novamente</button>
+      </div>
+    `;
+  } else if (!state.horizonsData) {
+    bodyHtml = renderSkeletonGrid(6);
+  } else {
+    bodyHtml = `
+      <div class="album-grid">
+        ${state.horizonsData.albums.map(renderAlbumCard).join('')}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Novos horizontes</h1>
+        <p class="view-subtitle">
+          ${activeTerr
+            ? `${escapeHtml(activeTerr.name)} — ${escapeHtml(activeTerr.description)}`
+            : 'Mundos sonoros e emocionais opostos ao que você já escuta, para descobrir sensações novas.'}
+        </p>
+      </div>
+      <div class="view-meta-strip">
+        <span class="badge badge-ember">${activeTerr ? escapeHtml(activeTerr.shortName) : 'Opostos ao seu gosto'}</span>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="segmented" style="flex:1 1 600px;">
+        <button class="seg-btn is-ember ${!state.territoryId ? 'is-active' : ''}" data-action="set-territory" data-id="">
+          Opostos ao meu gosto
+        </button>
+        ${TERRITORIES.map((t) => `
+          <button class="seg-btn is-ember ${state.territoryId === t.id ? 'is-active' : ''}" data-action="set-territory" data-id="${t.id}">
+            ${escapeHtml(t.shortName)}
+          </button>
+        `).join('')}
+      </div>
+      <div class="toolbar-right">
+        <button class="btn btn-primary" data-action="refresh-horizons" ${state.horizonsLoading ? 'disabled' : ''}>
+          Sortear discos
+        </button>
+      </div>
+    </div>
+
+    ${bodyHtml}
+  `;
+}
+
+function renderBuscarTab() {
+  let bodyHtml = '';
+  if (state.searchLoading) {
+    bodyHtml = renderSkeletonGrid(6);
+  } else if (state.searchResults.length > 0) {
+    bodyHtml = `
+      <div class="album-grid">
+        ${state.searchResults.map(renderAlbumCard).join('')}
+      </div>
+    `;
+  } else if (state.searchSearchedOnce) {
+    bodyHtml = `
+      <div class="empty-card">
+        <h3>Nenhum álbum encontrado</h3>
+        <p>Tente incluir o nome do artista junto com um trecho do título do disco.</p>
+      </div>
+    `;
+  } else {
+    bodyHtml = `
+      <div class="empty-card">
+        <h3>Busque qualquer disco que você ouviu</h3>
+        <p>Encontre álbuns fora do garimpo (como Milo J, Beach House ou qualquer outro), dê nota de 1 a 10 e alimente seu perfil musical.</p>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Buscar & Avaliar</h1>
+        <p class="view-subtitle">Encontre qualquer álbum ou EP para ler a lore, ouvir prévias ou avaliar de 1 a 10.</p>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <form class="manual-bar" id="album-search-form" style="width:100%;">
+        <input class="input" id="album-search-input" type="search" placeholder="Digite o nome do álbum ou artista (ex: Milo J 111)..." value="${escapeHtml(state.searchQuery)}" />
+        <button class="btn btn-primary" type="submit" ${state.searchLoading ? 'disabled' : ''}>Buscar álbum</button>
+      </form>
+    </div>
+
+    ${bodyHtml}
+  `;
+}
+
+function renderHistoricoTab() {
+  const history = loadWebHistory().items;
+  const allEntries = Object.entries(history)
+    .map(([key, item]) => ({ albumKey: key, ...item }))
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+  const profileCount = allEntries.filter((e) => e.rating >= 7).length;
+  const listenedCount = allEntries.filter((e) => e.status === 'ouvido').length;
+  const avoidedCount = allEntries.filter((e) => e.rating && e.rating <= 4).length;
+  const ignoredCount = allEntries.filter((e) => e.status === 'ignorado').length;
+
+  const q = normalizeText(state.historyQuery);
+  const filtered = allEntries.filter((item) => {
+    if (state.historyFilter === 'perfil' && !(item.rating >= 7)) return false;
+    if (state.historyFilter === 'ouvido' && item.status !== 'ouvido') return false;
+    if (state.historyFilter === 'evitado' && !(item.rating && item.rating <= 4)) return false;
+    if (state.historyFilter === 'ignorado' && item.status !== 'ignorado') return false;
+    if (q) {
+      const hay = normalizeText(`${item.title} ${item.artist}`);
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const filters = [
+    { id: 'all', label: `Todos (${allEntries.length})` },
+    { id: 'perfil', label: `No perfil 7–10 (${profileCount})` },
+    { id: 'ouvido', label: `Ouvidos (${listenedCount})` },
+    { id: 'evitado', label: `Evitados 1–4 (${avoidedCount})` },
+    { id: 'ignorado', label: `Ignorados (${ignoredCount})` },
+  ];
+
+  return `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Seu histórico</h1>
+        <p class="view-subtitle">Todos os discos ouvidos, avaliados e ignorados — notas 7–10 guiam as próximas buscas.</p>
+      </div>
+    </div>
+
+    <div class="stats-row">
+      <div class="stat-card"><span class="stat-value">${allEntries.length}</span><span class="stat-label">discos no histórico</span></div>
+      <div class="stat-card"><span class="stat-value">${listenedCount}</span><span class="stat-label">marcados como ouvidos</span></div>
+      <div class="stat-card"><span class="stat-value">${profileCount}</span><span class="stat-label">no perfil musical (7–10)</span></div>
+      <div class="stat-card"><span class="stat-value">${ignoredCount}</span><span class="stat-label">ignorados</span></div>
+    </div>
+
+    <div class="toolbar">
+      <div class="segmented">
+        ${filters.map((f) => `
+          <button class="seg-btn ${state.historyFilter === f.id ? 'is-active' : ''}" data-action="set-history-filter" data-filter="${f.id}">
+            ${escapeHtml(f.label)}
+          </button>
+        `).join('')}
+      </div>
+      <div class="toolbar-right" style="flex:1 1 240px;justify-content:flex-end;">
+        <input class="input" id="history-filter-input" type="search" placeholder="Filtrar por disco ou artista..." value="${escapeHtml(state.historyQuery)}" style="min-width:220px;" />
+      </div>
+    </div>
+
+    ${filtered.length === 0
+      ? `
+        <div class="empty-card">
+          <h3>Nenhum álbum nesse filtro</h3>
+          <p>Ajuste a busca ou explore novos álbuns em Descobrir e Horizontes.</p>
+        </div>
+      `
+      : `
+        <div class="history-list">
+          ${filtered.map((item) => {
+            const meta = item.rating ? getRatingMeta(item.rating) : null;
+            const ratingBadge = item.rating
+              ? `<span class="badge ${item.rating >= 8 ? 'badge-ember' : item.rating >= 7 ? 'badge-filled' : 'badge-outline'}">${item.rating}/10 · ${escapeHtml(meta?.label || '')}</span>`
+              : `<span class="badge ${item.status === 'ignorado' ? 'badge-subtle' : 'badge-outline'}">${item.status === 'ignorado' ? 'Ignorado' : 'Ouvido'}</span>`;
+
+            return `
+              <div class="history-row">
+                <div class="history-main">
+                  <div class="history-info">
+                    <p class="history-title">${escapeHtml(item.title)}${item.year ? ` <span style="font-weight:400;color:var(--color-fog);">(${escapeHtml(item.year)})</span>` : ''}</p>
+                    <p class="history-sub">${escapeHtml(item.artist)}</p>
+                  </div>
+                </div>
+                <div class="history-actions">
+                  ${ratingBadge}
+                  <button class="btn btn-neutral btn-sm" data-action="rate" data-key="${escapeHtml(item.albumKey)}">${item.rating ? 'Editar nota' : 'Avaliar 1–10'}</button>
+                  <button class="btn btn-primary btn-sm" data-action="spotify" data-key="${escapeHtml(item.albumKey)}">Spotify</button>
+                  <button class="btn btn-ghost btn-icon" title="Remover do histórico" data-action="remove-history" data-key="${escapeHtml(item.albumKey)}">×</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+  `;
+}
+
+function renderArtistasTab() {
+  const feedback = extractProfileFeedback(loadWebHistory().items);
+
+  let spotifySection = '';
+  if (!state.connected) {
+    spotifySection = `
+      <div class="connect-banner">
+        <div>
+          <h2>Conecte sua conta do Spotify</h2>
+          <p>Veja seus artistas mais ouvidos e garimpe recomendações focadas em qualquer um deles com 1 clique.</p>
+        </div>
+        <button class="btn btn-primary" data-action="connect-spotify">Conectar Spotify</button>
+      </div>
+    `;
+  } else if (state.artistsLoading) {
+    spotifySection = `<div class="toolbar"><span style="font-size:14px;">Carregando seus top artistas...</span></div>`;
+  } else if (state.artistsError) {
+    spotifySection = `
+      <div class="empty-card">
+        <h3>Erro ao ler artistas do Spotify</h3>
+        <p>${escapeHtml(state.artistsError)}</p>
+        <button class="btn btn-primary" data-action="reload-artists">Tentar novamente</button>
+      </div>
+    `;
+  } else {
+    spotifySection = `
+      <section class="section-block">
+        <div class="section-head">
+          <h2 class="section-title">Seus top artistas no Spotify</h2>
+          <p class="section-sub">${escapeHtml(RANGE_LABELS[state.range])}</p>
+        </div>
+        <div class="artist-grid">
+          ${state.topArtists.map((a, idx) => {
+            const initials = escapeHtml((a.name || '?').slice(0, 2).toUpperCase());
+            const avatar = a.image
+              ? `<img class="artist-avatar" src="${escapeHtml(a.image)}" alt="${escapeHtml(a.name)}" loading="lazy" />`
+              : `<div class="artist-avatar-placeholder">${initials}</div>`;
+            return `
+              <div class="artist-card">
+                ${avatar}
+                <div class="artist-meta">
+                  <p class="artist-name">${String(idx + 1).padStart(2, '0')} · ${escapeHtml(a.name)}</p>
+                  <p class="artist-sub">${escapeHtml((a.genres || []).slice(0, 2).join(' · ') || 'Spotify')}</p>
+                </div>
+                <button class="btn btn-neutral btn-sm" data-action="discover-artist" data-artist="${escapeHtml(a.name)}">Garimpar</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  const ratedSection = feedback.boostedSeeds.length > 0
+    ? `
+      <section class="section-block">
+        <div class="section-head">
+          <h2 class="section-title">Adicionados pelas suas notas (7–10)</h2>
+          <p class="section-sub">Artistas promovidos automaticamente para influenciar suas próximas buscas</p>
+        </div>
+        <div class="artist-grid">
+          ${feedback.boostedSeeds.map((s) => `
+            <div class="artist-card">
+              <div class="artist-avatar-placeholder">${escapeHtml(s.name.slice(0, 2).toUpperCase())}</div>
+              <div class="artist-meta">
+                <p class="artist-name">${escapeHtml(s.name)}</p>
+                <p class="artist-sub">Nota máxima ${s.rating}/10</p>
+              </div>
+              <button class="btn btn-neutral btn-sm" data-action="discover-artist" data-artist="${escapeHtml(s.name)}">Garimpar</button>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  return `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Seus artistas</h1>
+        <p class="view-subtitle">A base musical usada para cruzar gostos e descobrir álbuns novos.</p>
+      </div>
+      ${state.connected ? `
+        <div class="toolbar-right">
+          <select class="select" id="artists-range-select" aria-label="Período">
+            ${Object.entries(RANGE_LABELS).map(([k, label]) => `
+              <option value="${k}" ${state.range === k ? 'selected' : ''}>Período: ${escapeHtml(label)}</option>
+            `).join('')}
+          </select>
+        </div>
+      ` : ''}
+    </div>
+
+    ${ratedSection}
+    ${spotifySection}
+  `;
+}
+
+function renderLoreModal() {
+  const album = state.loreModalAlbum;
+  if (!album) return '';
+
+  const lore = state.loreByKey.get(album.albumKey);
+  const isLoading = state.loreLoadingKeys.has(album.albumKey);
+  const isAi = lore?.source === 'Gemini IA';
+  const tracksWithPreview = (album.tracks || []).filter((t) => t.preview || t.title).slice(0, 8);
+  const hist = loadWebHistory().items[album.albumKey];
+
+  const coverHtml = album.cover
+    ? `<img class="lore-cover" src="${escapeHtml(album.cover)}" alt="${escapeHtml(album.title)}" />`
+    : `<div class="lore-cover album-cover-fallback" style="border-radius:24px;">${escapeHtml(album.title.slice(0, 2))}</div>`;
+
+  let loreContent = `<p style="color:var(--color-fog);">Buscando história e contexto do projeto...</p>`;
+  if (!isLoading && lore?.text) {
+    loreContent = `<p>${escapeHtml(lore.text)}</p>`;
+  } else if (!isLoading) {
+    loreContent = `<p style="color:var(--color-fog);">Resumo adicional indisponível para este disco no momento.</p>`;
+  }
+
+  return `
+    <div class="modal-backdrop" data-action="close-backdrop">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Ficha do disco">
+        <div class="modal-head">
+          <div class="lore-hero" style="margin-bottom:0;">
+            ${coverHtml}
+            <div>
+              <div class="album-tags" style="margin-bottom:8px;">
+                <span class="badge ${getModeBadge(album).cls}">${escapeHtml(getModeBadge(album).label)}</span>
+                ${album.year ? `<span class="badge badge-outline">${escapeHtml(album.year)}</span>` : ''}
+                ${hist?.rating ? `<span class="badge badge-ember">${hist.rating}/10</span>` : ''}
+              </div>
+              <h2 style="margin:0;font-size:24px;font-weight:600;line-height:1.2;color:var(--color-obsidian);">${escapeHtml(album.title)}</h2>
+              <p style="margin:4px 0 0;font-size:15px;color:var(--color-steel);">${escapeHtml(album.artist)}</p>
+              <p style="margin:6px 0 0;font-size:12px;color:var(--color-fog);">
+                ${escapeHtml([album.genres?.join(' / '), album.nbTracks ? `${album.nbTracks} faixas` : '', formatDuration(album.duration), album.label].filter(Boolean).join(' · '))}
+              </p>
+            </div>
+          </div>
+          <button class="modal-close" data-action="close-lore" aria-label="Fechar">×</button>
+        </div>
+
+        <div class="lore-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <strong style="font-size:13px;color:var(--color-obsidian);">Sobre o projeto</strong>
+            ${lore?.source ? `<span class="badge ${isAi ? 'badge-ember' : 'badge-outline'}">${escapeHtml(lore.source)}</span>` : ''}
+          </div>
+          ${loreContent}
+        </div>
+
+        ${album.featuredArtists?.length ? `
+          <p style="margin:0 0 12px;font-size:13px;color:var(--color-steel);">
+            <strong>Participações:</strong> ${escapeHtml(album.featuredArtists.join(', '))}
+          </p>
+        ` : ''}
+
+        ${tracksWithPreview.length ? `
+          <div style="margin-bottom:20px;">
+            <strong style="font-size:13px;color:var(--color-obsidian);">Faixas & prévias (30s)</strong>
+            <div class="tracks-list">
+              ${tracksWithPreview.map((t, idx) => {
+                const isPlaying = t.preview && state.playingPreviewUrl === t.preview;
+                return `
+                  <div class="track-row ${isPlaying ? 'is-playing' : ''}">
+                    <span><span style="color:var(--color-fog);margin-right:8px;">${String(idx + 1).padStart(2, '0')}</span>${escapeHtml(t.title)}</span>
+                    ${t.preview
+                      ? `<button class="btn btn-neutral btn-sm" data-action="toggle-preview" data-url="${escapeHtml(t.preview)}">${isPlaying ? 'Pausar' : 'Ouvir 30s'}</button>`
+                      : `<span style="font-size:12px;color:var(--color-ash);">${formatDuration(t.duration)}</span>`}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;">
+          <button class="btn btn-neutral" data-action="rate" data-key="${escapeHtml(album.albumKey)}">${hist?.rating ? `Editar nota (${hist.rating}/10)` : 'Avaliar 1–10'}</button>
+          <button class="btn btn-primary" data-action="spotify" data-key="${escapeHtml(album.albumKey)}">Abrir no Spotify</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderRateModal() {
+  if (!state.rateModal) return '';
+  const { album, score, alreadyMarked } = state.rateModal;
+  const meta = getRatingMeta(score);
+  const isHigh = score >= 8;
+
+  const impactTitle =
+    meta.impact === 'positive'
+      ? 'Entra no seu perfil musical'
+      : meta.impact === 'negative'
+        ? 'Sinal negativo nas recomendações'
+        : 'Neutro · apenas no histórico';
+
+  return `
+    <div class="modal-backdrop" data-action="close-backdrop">
+      <div class="modal-card is-dark rate-center" role="dialog" aria-modal="true" aria-label="Avaliar álbum">
+        <div class="modal-head" style="margin-bottom:8px;">
+          <span class="badge ${isHigh ? 'badge-ember' : 'badge-filled'}">Avaliação · 1 a 10</span>
+          <button class="modal-close" data-action="close-rate" aria-label="Cancelar">×</button>
+        </div>
+
+        <h2 class="rate-album-title">${escapeHtml(album.title)}</h2>
+        <p class="rate-album-sub">${escapeHtml(album.artist)}${album.year ? ` (${escapeHtml(album.year)})` : ''}</p>
+
+        <div class="rate-grid">
+          ${Array.from({ length: 10 }, (_, idx) => {
+            const n = idx + 1;
+            const classes = [
+              'rate-num',
+              n <= score ? 'is-filled' : '',
+              n === score ? 'is-selected' : '',
+              n === score && isHigh ? 'is-high' : '',
+            ].filter(Boolean).join(' ');
+            return `<button class="${classes}" data-action="pick-score" data-score="${n}">${n}</button>`;
+          }).join('')}
+        </div>
+
+        <div class="rate-gauge">
+          <div class="rate-gauge-fill ${isHigh ? 'is-high' : ''}" style="width:${score * 10}%;"></div>
+        </div>
+
+        <p class="rate-label-row">${score} / 10 · ${escapeHtml(meta.label)}</p>
+        <p class="rate-quote">"${escapeHtml(meta.quote)}"</p>
+
+        <div class="rate-impact">
+          <span class="badge ${meta.impact === 'positive' ? 'badge-ember' : 'badge-filled'}">${impactTitle}</span>
+          <p>${escapeHtml(meta.impactText.replace('desse artista', `de ${album.artist}`).replace('o artista', album.artist))}</p>
+        </div>
+
+        <div class="rate-actions">
+          <button class="btn btn-primary" style="background:var(--color-snow);color:var(--color-obsidian);border-color:var(--color-snow);" data-action="confirm-rate">
+            Confirmar ${score}/10
+          </button>
+          <button class="btn btn-ghost" style="background:var(--color-slate);color:var(--color-snow);border-color:var(--color-iron);" data-action="confirm-rate-no-score">
+            Só marcar ouvido
+          </button>
+          ${alreadyMarked ? `
+            <button class="btn btn-ghost" style="background:transparent;color:var(--color-mist);border-color:var(--color-iron);" data-action="unmark-rate">
+              Desmarcar
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSettingsModal() {
+  if (!state.settingsOpen) return '';
+  const cfg = loadWebConfig();
+  const redirectUri = getWebRedirectUri();
+  const aiUsage = loadWebAiUsage();
+  const avg = aiUsage.calls > 0 ? Math.round(aiUsage.totalTokens / aiUsage.calls) : 0;
+  const daily = loadWebDailyImpressions();
+
+  return `
+    <div class="modal-backdrop" data-action="close-backdrop">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Configurações">
+        <div class="modal-head">
+          <div>
+            <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Configurações & Dados</h2>
+            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">Tudo fica salvo localmente no seu navegador (localStorage).</p>
+          </div>
+          <button class="modal-close" data-action="close-settings" aria-label="Fechar">×</button>
+        </div>
+
+        <div class="settings-group">
+          <h3>Spotify OAuth (PKCE)</h3>
+          <p>Para conectar sua conta no GitHub Pages, adicione esta Redirect URI exata no seu app do Spotify Developer Dashboard:</p>
+          <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
+          <div class="field-row">
+            <input class="input" id="settings-client-id" type="text" value="${escapeHtml(cfg.clientId || '')}" placeholder="Spotify Client ID" />
+            <button class="btn btn-neutral" data-action="copy-redirect">Copiar URI</button>
+            ${state.connected
+              ? `<button class="btn btn-ghost" data-action="disconnect-spotify">Desconectar</button>`
+              : `<button class="btn btn-primary" data-action="save-connect-spotify">Conectar Spotify</button>`}
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;">
+            <input type="checkbox" id="settings-prefer-app" ${cfg.preferSpotifyApp ? 'checked' : ''} />
+            Abrir links direto no app do Spotify no Mac (spotify:)
+          </label>
+        </div>
+
+        <div class="settings-group">
+          <h3>Lore com Gemini IA (opcional)</h3>
+          <p>Sua chave fica apenas no navegador e nunca é enviada ao GitHub. Consumo acumulado: <strong>${aiUsage.calls} discos · ${aiUsage.totalTokens.toLocaleString('pt-BR')} tokens</strong>${avg ? ` (~${avg}/disco)` : ''}.</p>
+          <div class="field-row">
+            <input class="input" id="settings-gemini-key" type="password" value="${escapeHtml(cfg.geminiApiKey || '')}" placeholder="Cole sua GEMINI_API_KEY (opcional)" />
+            <button class="btn btn-neutral" data-action="test-gemini" ${state.settingsTestingAi ? 'disabled' : ''}>
+              ${state.settingsTestingAi ? 'Testando...' : 'Testar & Salvar'}
+            </button>
+          </div>
+          ${state.settingsAiMessage ? `<p style="margin:6px 0 0;font-size:12px;color:var(--color-obsidian);">${escapeHtml(state.settingsAiMessage)}</p>` : ''}
+        </div>
+
+        <div class="settings-group" style="margin-bottom:0;">
+          <h3>Backup & Cache local</h3>
+          <p>Cache ativo: ${cache.size()} entradas · Rotação de hoje: ${Object.keys(daily.albums || {}).length} discos.</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button class="btn btn-primary btn-sm" data-action="export-backup">Exportar backup JSON</button>
+            <label class="btn btn-neutral btn-sm" style="margin:0;">
+              Importar JSON
+              <input type="file" id="import-backup-input" accept="application/json,.json" hidden />
+            </label>
+            <button class="btn btn-neutral btn-sm" data-action="reset-rotation">Resetar rotação de hoje</button>
+            <button class="btn btn-neutral btn-sm" data-action="clear-cache">Limpar cache</button>
+            <button class="btn btn-ghost btn-sm" data-action="clear-history">Zerar histórico</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function render() {
+  const root = document.getElementById('app');
+  if (!root) return;
+
+  const tabs = [
+    { id: 'descobrir', label: 'Descobrir' },
+    { id: 'horizontes', label: 'Horizontes' },
+    { id: 'buscar', label: 'Buscar' },
+    { id: 'historico', label: 'Histórico' },
+    { id: 'artistas', label: 'Artistas' },
+  ];
+
+  let viewHtml = '';
+  if (state.tab === 'descobrir') viewHtml = renderDiscoverTab();
+  else if (state.tab === 'horizontes') viewHtml = renderHorizontesTab();
+  else if (state.tab === 'buscar') viewHtml = renderBuscarTab();
+  else if (state.tab === 'historico') viewHtml = renderHistoricoTab();
+  else if (state.tab === 'artistas') viewHtml = renderArtistasTab();
+
+  const userBadge = state.connected
+    ? `<button class="btn btn-neutral btn-pill-cta btn-sm" data-action="open-settings">${escapeHtml(state.userProfile?.display_name || 'Spotify conectado')}</button>`
+    : `<button class="btn btn-primary btn-pill-cta btn-sm" data-action="connect-spotify">Conectar Spotify</button>`;
+
+  root.innerHTML = `
+    <header class="topbar">
+      <div class="topbar-inner">
+        <button class="brand" data-action="go-home">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span>${APP_NAME}</span>
+        </button>
+
+        <nav class="nav-pills" aria-label="Navegação principal">
+          ${tabs.map((t) => `
+            <button class="nav-pill ${state.tab === t.id ? 'is-active' : ''}" data-action="set-tab" data-tab="${t.id}">
+              ${escapeHtml(t.label)}
+            </button>
+          `).join('')}
+        </nav>
+
+        <div class="topbar-actions">
+          <button class="btn btn-ghost btn-pill-cta btn-sm" data-action="open-settings">Configurações</button>
+          ${userBadge}
+        </div>
+      </div>
+    </header>
+
+    <main class="page">
+      ${viewHtml}
+    </main>
+
+    <footer class="footer">
+      <span>${APP_NAME} v${APP_VERSION} · dados salvos localmente no seu navegador</span>
+      <span>GitHub Pages</span>
+    </footer>
+
+    ${renderLoreModal()}
+    ${renderRateModal()}
+    ${renderSettingsModal()}
+
+    ${state.toast ? `
+      <div class="toast" role="status">
+        <span class="toast-dot"></span>
+        <span>${escapeHtml(state.toast)}</span>
+      </div>
+    ` : ''}
+  `;
+
+  bindDomEvents();
+}
+
+function bindDomEvents() {
+  const manualForm = document.getElementById('manual-discover-form');
+  if (manualForm) {
+    manualForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('manual-artists-input');
+      state.manualArtists = input?.value || '';
+      if (!state.manualArtists.trim()) {
+        showToast('Digite pelo menos um artista para garimpar.');
+        return;
+      }
+      runDiscover({ force: true });
+    });
+  }
+
+  const searchForm = document.getElementById('album-search-form');
+  if (searchForm) {
+    searchForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('album-search-input');
+      runAlbumSearch(input?.value || '');
+    });
+  }
+
+  const rangeSelect = document.getElementById('range-select');
+  if (rangeSelect) {
+    rangeSelect.addEventListener('change', (e) => {
+      state.range = e.target.value;
+      runDiscover({ force: true });
+    });
+  }
+
+  const daysSelect = document.getElementById('days-select');
+  if (daysSelect) {
+    daysSelect.addEventListener('change', (e) => {
+      state.days = Number(e.target.value) || 180;
+      runDiscover({ force: true });
+    });
+  }
+
+  const artistsRange = document.getElementById('artists-range-select');
+  if (artistsRange) {
+    artistsRange.addEventListener('change', (e) => {
+      state.range = e.target.value;
+      loadTopArtistsTab();
+    });
+  }
+
+  const histInput = document.getElementById('history-filter-input');
+  if (histInput) {
+    histInput.addEventListener('input', (e) => {
+      state.historyQuery = e.target.value;
+      render();
+      const el = document.getElementById('history-filter-input');
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }
+
+  const preferAppEl = document.getElementById('settings-prefer-app');
+  if (preferAppEl) {
+    preferAppEl.addEventListener('change', (e) => {
+      saveWebConfig({ preferSpotifyApp: Boolean(e.target.checked) });
+      showToast('Preferência de abertura salva.');
+    });
+  }
+
+  const clientIdEl = document.getElementById('settings-client-id');
+  if (clientIdEl) {
+    clientIdEl.addEventListener('change', (e) => {
+      saveWebConfig({ clientId: e.target.value.trim() });
+    });
+  }
+
+  const importInput = document.getElementById('import-backup-input');
+  if (importInput) {
+    importInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const raw = JSON.parse(await file.text());
+        const res = importBackupPayload(raw);
+        showToast(`Backup importado (${res.importedAlbums} álbuns).`);
+        render();
+      } catch (err) {
+        showToast(err.message || 'Falha ao importar JSON.');
+      }
+    });
+  }
+}
+
+document.addEventListener('click', async (e) => {
+  const target = e.target.closest('[data-action]');
+  if (!target) return;
+
+  const action = target.dataset.action;
+
+  if (action === 'close-backdrop') {
+    if (e.target !== target) return;
+    stopAudioPreview();
+    state.loreModalAlbum = null;
+    state.rateModal = null;
+    state.settingsOpen = false;
+    render();
+    return;
+  }
+
+  if (action === 'go-home') {
+    state.tab = 'descobrir';
+    render();
+    return;
+  }
+
+  if (action === 'set-tab') {
+    const nextTab = target.dataset.tab;
+    state.tab = nextTab;
+    render();
+    if (nextTab === 'descobrir' && !state.discoverData && !state.discoverLoading && state.connected) {
+      runDiscover();
+    } else if (nextTab === 'horizontes' && !state.horizonsData && !state.horizonsLoading) {
+      runHorizons();
+    } else if (nextTab === 'artistas' && state.connected && state.topArtists.length === 0 && !state.artistsLoading) {
+      loadTopArtistsTab();
+    }
+    return;
+  }
+
+  if (action === 'set-mode') {
+    state.discoverMode = target.dataset.mode;
+    runDiscover({ force: true });
+    return;
+  }
+
+  if (action === 'refresh-discover') {
+    runDiscover({ force: true });
+    return;
+  }
+
+  if (action === 'set-territory') {
+    state.territoryId = target.dataset.id || null;
+    runHorizons();
+    return;
+  }
+
+  if (action === 'refresh-horizons') {
+    runHorizons();
+    return;
+  }
+
+  if (action === 'set-history-filter') {
+    state.historyFilter = target.dataset.filter || 'all';
+    render();
+    return;
+  }
+
+  if (action === 'discover-artist') {
+    state.manualArtists = target.dataset.artist || '';
+    state.tab = 'descobrir';
+    runDiscover({ force: true });
+    return;
+  }
+
+  if (action === 'reload-artists') {
+    loadTopArtistsTab();
+    return;
+  }
+
+  if (action === 'spotify') {
+    const album = findAlbumByKey(target.dataset.key);
+    if (album) openAlbumOnSpotify(album);
+    return;
+  }
+
+  if (action === 'lore') {
+    const album = findAlbumByKey(target.dataset.key);
+    if (album) openLoreModal(album);
+    return;
+  }
+
+  if (action === 'rate') {
+    const album = findAlbumByKey(target.dataset.key);
+    if (album) {
+      state.loreModalAlbum = null;
+      stopAudioPreview();
+      openRateModal(album);
+    }
+    return;
+  }
+
+  if (action === 'ignore') {
+    const album = findAlbumByKey(target.dataset.key);
+    if (album) ignoreAlbumAction(album);
+    return;
+  }
+
+  if (action === 'remove-history') {
+    const key = target.dataset.key;
+    if (key && removeWebAlbum(key)) {
+      showToast('Removido do histórico.');
+      render();
+    }
+    return;
+  }
+
+  if (action === 'toggle-preview') {
+    toggleAudioPreview(target.dataset.url || '');
+    return;
+  }
+
+  if (action === 'close-lore') {
+    stopAudioPreview();
+    state.loreModalAlbum = null;
+    render();
+    return;
+  }
+
+  if (action === 'close-rate') {
+    state.rateModal = null;
+    render();
+    return;
+  }
+
+  if (action === 'pick-score') {
+    if (state.rateModal) {
+      state.rateModal.score = Number(target.dataset.score) || 7;
+      render();
+    }
+    return;
+  }
+
+  if (action === 'confirm-rate') {
+    confirmRateModal({ withRating: true });
+    return;
+  }
+
+  if (action === 'confirm-rate-no-score') {
+    confirmRateModal({ withRating: false });
+    return;
+  }
+
+  if (action === 'unmark-rate') {
+    if (state.rateModal) {
+      removeWebAlbum(state.rateModal.album.albumKey);
+      showToast(`Desmarcado: ${state.rateModal.album.title}`);
+      state.rateModal = null;
+      render();
+    }
+    return;
+  }
+
+  if (action === 'open-settings') {
+    state.settingsAiMessage = '';
+    state.settingsOpen = true;
+    render();
+    return;
+  }
+
+  if (action === 'close-settings') {
+    state.settingsOpen = false;
+    render();
+    return;
+  }
+
+  if (action === 'connect-spotify' || action === 'save-connect-spotify') {
+    const input = document.getElementById('settings-client-id');
+    const clientId = input ? input.value.trim() : loadWebConfig().clientId;
+    if (clientId) saveWebConfig({ clientId });
+    try {
+      await startSpotifyLogin(clientId);
+    } catch (err) {
+      showToast(err.message || 'Erro ao iniciar login no Spotify.');
+      state.settingsOpen = true;
+      render();
+    }
+    return;
+  }
+
+  if (action === 'disconnect-spotify') {
+    clearWebTokens();
+    spotify.reload();
+    state.connected = false;
+    state.userProfile = null;
+    state.topArtists = [];
+    showToast('Spotify desconectado.');
+    render();
+    return;
+  }
+
+  if (action === 'copy-redirect') {
+    const uri = getWebRedirectUri();
+    try {
+      await navigator.clipboard.writeText(uri);
+      showToast('Redirect URI copiada!');
+    } catch {
+      showToast(uri);
+    }
+    return;
+  }
+
+  if (action === 'test-gemini') {
+    const input = document.getElementById('settings-gemini-key');
+    const key = (input?.value || '').trim();
+    if (!key) {
+      saveWebConfig({ geminiApiKey: '' });
+      state.loreByKey.clear();
+      state.settingsAiMessage = 'Chave removida. Usando Wikipedia + Catálogo.';
+      render();
+      return;
+    }
+    state.settingsTestingAi = true;
+    state.settingsAiMessage = '';
+    render();
+    const res = await testGeminiApiKey(key);
+    state.settingsTestingAi = false;
+    if (res.ok) {
+      saveWebConfig({ geminiApiKey: key });
+      state.loreByKey.clear();
+      state.settingsAiMessage = `Chave validada e salva (${res.model})!`;
+    } else {
+      saveWebConfig({ geminiApiKey: key });
+      state.settingsAiMessage = `Chave salva, mas o teste retornou: ${res.error}`;
+    }
+    render();
+    return;
+  }
+
+  if (action === 'export-backup') {
+    const payload = exportBackupPayload();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `garimpo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Backup JSON exportado!');
+    return;
+  }
+
+  if (action === 'clear-cache') {
+    cache.clear();
+    state.loreByKey.clear();
+    showToast('Cache local limpo.');
+    render();
+    return;
+  }
+
+  if (action === 'reset-rotation') {
+    clearWebDailyImpressions();
+    showToast('Rotação diária zerada.');
+    render();
+    return;
+  }
+
+  if (action === 'clear-history') {
+    if (window.confirm('Tem certeza que deseja zerar todo o histórico de álbuns e notas?')) {
+      clearWebHistory();
+      showToast('Histórico zerado.');
+      render();
+    }
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (state.rateModal) {
+    if (e.key === 'Escape') {
+      state.rateModal = null;
+      render();
+      return;
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.rateModal.score = Math.max(1, state.rateModal.score - 1);
+      render();
+      return;
+    }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      state.rateModal.score = Math.min(10, state.rateModal.score + 1);
+      render();
+      return;
+    }
+    if (e.key >= '1' && e.key <= '9') {
+      state.rateModal.score = Number(e.key);
+      render();
+      return;
+    }
+    if (e.key === '0') {
+      state.rateModal.score = 10;
+      render();
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      confirmRateModal({ withRating: true });
+      return;
+    }
+  }
+
+  if (e.key === 'Escape') {
+    if (state.loreModalAlbum || state.settingsOpen) {
+      stopAudioPreview();
+      state.loreModalAlbum = null;
+      state.settingsOpen = false;
+      render();
+    }
+  }
+});
+
+async function bootstrap() {
+  const cb = await handleSpotifyCallbackIfPresent();
+  await refreshUserProfile();
+  render();
+
+  if (cb.handled) {
+    if (cb.connected) {
+      showToast(`Spotify conectado${state.userProfile?.display_name ? ` como ${state.userProfile.display_name}` : ''}!`);
+    } else if (cb.error) {
+      showToast(cb.error);
+    }
+  }
+
+  if (state.connected) {
+    runDiscover();
+  }
+}
+
+bootstrap();

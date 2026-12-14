@@ -1,0 +1,54 @@
+# Changelog
+
+## 1.0.0 — 2026-12-14
+- **Migração para Web App no GitHub Pages** (`index.html` + `web/`), mantendo 100% da engine compartilhada com a CLI.
+- Novo visual editorial claro e objetivo seguindo `DESIGN.md` (escala zinc com bordas hairline, cards 36px sem sombras, tipografia DM Sans e acentos pontuais em `#ff5a00` Ember), além de modal escuro contemplativo (`#18181b`) para avaliação de 1 a 10 e prévias de áudio de 30s na ficha do disco.
+- Migração automática dos dados pessoais salvos (54 álbuns do histórico, notas, contadores de uso de IA e Client ID público) para `localStorage`, com suporte a exportação/importação de backup JSON.
+
+## 0.8.0 — 2026-12-03
+- Novo sistema de **rotação diária de novidades + limite de 5x por dia** (`impressions.json`): cada nova busca prioriza álbuns inéditos no dia, envia discos recém-exibidos para o fim da fila e bloqueia qualquer disco que já tenha aparecido 5 vezes no mesmo dia.
+- **Reset automático à meia-noite:** no dia seguinte, os contadores zeram automaticamente e álbuns não ouvidos podem voltar a ser sugeridos.
+- Ampliado o pool de artistas e álbuns avaliados em **Essenciais**, **Lançamentos**, **Lado B** e **Horizontes** para manter descobertas frescas em múltiplas buscas no mesmo dia, com contador de rotação visível em `L → Conta` e `garimpo status`.
+
+## 0.7.0 — 2026-12-03
+- Nova ferramenta **Buscar & Avaliar** (`6. Buscar/Avaliar` no menu, tecla `/` no menu ou `garimpo avaliar "nome do álbum"`): busque qualquer álbum/EP que você ouviu fora do app, abra a tela cheia de avaliação (1 a 10) e alimente seu perfil musical na hora.
+- Suporte completo a digitação interativa na busca (incluindo letras maiúsculas, acentos, `j`/`k` e colar texto) + abertura direta do resultado no app do Spotify (`O`).
+
+## 0.6.0 — 2026-12-03
+- Nova **tela cheia de avaliação (1 a 10)** ao marcar um álbum como ouvido (`V` ou `Espaço`, e tecla `A` no Histórico), com navegação pelas setas `←→` (ou teclas `1–9` e `0` para `10`), barra visual dinâmica, frases de reflexão e resumo em tempo real do impacto no perfil.
+- **Perfil musical evolutivo:** notas **7 a 10** promovem o artista como semente ativa nas próximas buscas (inclusive descobertas vindas do modo Horizontes); notas **5 a 6** ficam neutras no histórico; notas **1 a 4** aplicam sinal negativo evitando novos discos daquele artista.
+- Histórico (`7. Histórico`) e tela de Conta (`L`) agora exibem as notas, tags `perfil` / `evitado` e resumo do perfil aprendido pelo `garimpo`.
+
+## 0.5.0 — 2026-12-03
+- Álbuns e artistas agora abrem diretamente no **app nativo do Spotify no Mac** via URI `spotify:` (`open -a Spotify`), com fallback automático para o navegador se o app não estiver instalado.
+- Adicionado contador local de consumo de tokens da API do Gemini (`Consumo IA`), exibido em `L → Conta` e no `garimpo status`.
+
+## 0.4.1 — 2026-12-03
+- Corrigida a geração de lore com Gemini IA para usar `gemini-3.5-flash-lite` (compatível com o plano gratuito do Google AI Studio, sem esbarrar no `429` do `google_search`), ancorada nos dados reais da Wikipedia + Deezer.
+- Aprimorado o prompt da lore para focar no **significado, mensagem, fase do artista e atmosfera sonora** de cada álbum.
+- Corrigido o cache para nunca gravar fallbacks sob a chave de IA, e adicionada validação ao vivo da chave ao configurar `garimpo gemini`.
+
+## 0.4.0 — 2026-12-03
+- Novo modo **`Horizontes`** (`5. Horizontes` no menu ou `garimpo horizontes`): analisa seus gêneros mais ouvidos (incluindo inferência via catálogo quando o Spotify omite gêneros) e recomenda álbuns marcantes de **mundos sonoros opostos** ao seu perfil habitual.
+- Adicionados 10 territórios sonoros/emocionais (Nova Cena Latina & Raiz Poética, MPB & Psicodelia, Jazz Noturno, Trip-Hop & Dream Pop, Art Rock & Folk, Eletrônica Emocional, City Pop & Indie Asiático, Afrobeat & Desert Blues, Soul Profundo e Jazz Rap).
+- Seletor interativo de territórios/sensações dentro do modo Horizontes (tecla `T`), sorteio rápido (`R`) e integração com a lore do disco.
+
+## 0.3.0 — 2026-12-03
+- Adicionada **Lore do disco** sob demanda para cada álbum selecionado (Wikipedia PT/EN com validação rigorosa + perfil factual do projeto com gravadora, participações/feats e faixas destaque do Deezer, com cache local de 30 dias).
+- Nova tela **Ficha do disco** (aperte `I` em qualquer álbum) mostrando a lore completa, participações, faixas para começar e conexão com seu gosto, além do preview de 2–3 linhas direto no painel de resultados.
+- Suporte opcional à **Lore com Gemini IA** (`gemini-3.8-flash` + Google Search grounding via Interactions API), configurável em `L → G` ou `garimpo gemini`, e flag `--lore` para modo `--plain`/`--json`.
+
+## 0.2.0 — 2026-12-03
+- Nova interface interativa de terminal (TUI) inspirada no `mole.fit`: banner ASCII verde, menu com navegação por setas `↑↓` e atalhos de uma tecla no rodapé (`Enter`, `P`, `D`, `L`, `Q`).
+- Navegador interativo de álbuns com painel de detalhes ao vivo, abas de filtro (`Tab`), abertura direta no Spotify (`Enter`), marcação instantânea como ouvido (`V`) ou ignorado (`X`) e atualização (`R`).
+- Telas interativas para **Meus artistas** (com opção `G` para garimpar focado em um artista específico), **Histórico** e **Conta**, mantendo `--plain` e `--json` para uso clássico.
+
+## 0.1.1 — 2026-12-03
+- Adicionado retry automático com backoff para erros temporários `5xx` (como `503: Turnstile Unavailable`) da API do Spotify.
+- Melhorado o pós-login para não exibir erro quando o token já foi salvo e o Spotify oscila momentaneamente na leitura inicial do perfil.
+- Tela inicial sem login agora oferece iniciar o `garimpo login` diretamente no prompt interativo.
+
+## 0.1.0 — 2026-12-03
+- Versão inicial do **garimpo**, CLI de descoberta de novos álbuns conectado à conta do Spotify (OAuth 2.0 + PKCE).
+- Implementados os 3 modos de descoberta: **Essenciais** (cruzando artistas parecidos), **Lançamentos** (novidades dos seus artistas e similares) e **Lado B** (descobertas menos óbvias em 2º grau e joias raras).
+- Suporte a cache local com TTL, filtragem de álbuns ao vivo/compilações/já salvos, marcação de álbuns vistos e modo `--artists` para testes rápidos sem login.

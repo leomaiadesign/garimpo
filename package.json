@@ -1,0 +1,24 @@
+{
+  "name": "garimpo",
+  "version": "1.0.0",
+  "description": "Web app (GitHub Pages) e CLI para descobrir novos álbuns inteiros a partir dos seus artistas do Spotify, com Horizontes, Lore dos discos e avaliações de 1 a 10.",
+  "type": "module",
+  "bin": {
+    "garimpo": "./bin/garimpo.js"
+  },
+  "scripts": {
+    "start": "node ./bin/garimpo.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "spotify",
+    "cli",
+    "music",
+    "albums",
+    "discovery"
+  ],
+  "license": "MIT"
+}
