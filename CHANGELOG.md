@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.1 — 2026-12-14
+- Adicionado o botão **Ignorar** nas linhas de **Quero ouvir** (na aba Histórico) e no rodapé da janela **Ficha do disco**, permitindo dispensar álbuns que você não gostou direto para **Ignorados**.
+
 ## 1.2.0 — 2026-12-14
 - **Tela inicial fullscreen (desconectado):** entrada limpa focada na busca por artista ou gênero, com botões **Garimpar pela busca**, **Conectar Spotify** e sugestões rápidas — sem banner preto nem barras extras antes da primeira busca.
 - **Cartões e linhas do Histórico clicáveis:** clicar em qualquer álbum (ou item do Histórico) abre a Ficha do disco com fallback automático caso falte ID do catálogo.

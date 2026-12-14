@@ -755,6 +755,10 @@ function ignoreAlbumAction(album) {
     deezerAlbumId: album.deezerAlbumId || null,
     status: 'ignorado',
   });
+  if (state.loreModalAlbum?.albumKey === album.albumKey) {
+    stopAudioPreview();
+    state.loreModalAlbum = null;
+  }
   showToast(`Ignorado: ${album.title} (oculto das próximas buscas)`);
   render();
 }
@@ -1229,7 +1233,7 @@ function renderHistoricoTab() {
                 </div>
                 <div class="history-actions">
                   ${statusBadge}
-                  ${item.status === 'salvo' ? `<button class="btn btn-neutral btn-sm" data-action="lore" data-key="${escapeHtml(item.albumKey)}">Lore</button>` : ''}
+                  ${item.status === 'salvo' ? `<button class="btn btn-ghost btn-sm" data-action="ignore" data-key="${escapeHtml(item.albumKey)}">Ignorar</button>` : ''}
                   <button class="btn btn-neutral btn-sm" data-action="rate" data-key="${escapeHtml(item.albumKey)}">${item.rating ? 'Editar nota' : 'Avaliar'}</button>
                   <button class="btn btn-primary btn-sm" data-action="spotify" data-key="${escapeHtml(item.albumKey)}">Spotify</button>
                   <button class="btn btn-ghost btn-icon" title="Remover do histórico" data-action="remove-history" data-key="${escapeHtml(item.albumKey)}">×</button>
@@ -1375,6 +1379,7 @@ function renderLoreModal() {
                 <span class="badge ${getModeBadge(album).cls}">${escapeHtml(getModeBadge(album).label)}</span>
                 ${album.year ? `<span class="badge badge-outline">${escapeHtml(album.year)}</span>` : ''}
                 ${hist?.status === 'salvo' ? '<span class="badge badge-ember">Quero ouvir</span>' : ''}
+                ${hist?.status === 'ignorado' ? '<span class="badge badge-subtle">Ignorado</span>' : ''}
                 ${hist?.rating ? `<span class="badge badge-ember">${hist.rating}/10</span>` : ''}
               </div>
               <h2 style="margin:0;font-size:24px;font-weight:600;line-height:1.2;color:var(--color-obsidian);">${escapeHtml(album.title)}</h2>
@@ -1432,10 +1437,13 @@ function renderLoreModal() {
         ` : ''}
 
         <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;">
+          ${hist?.status !== 'ouvido' && hist?.status !== 'ignorado' ? `
+            <button class="btn btn-ghost" data-action="ignore" data-key="${escapeHtml(album.albumKey)}">Ignorar</button>
+          ` : ''}
           ${hist?.status !== 'ouvido' ? `
             <button class="btn ${hist?.status === 'salvo' ? 'btn-saved' : 'btn-neutral'}" data-action="save-album" data-key="${escapeHtml(album.albumKey)}">${hist?.status === 'salvo' ? 'Salvo · Quero ouvir' : 'Salvar para ouvir'}</button>
           ` : ''}
-          <button class="btn btn-neutral" data-action="rate" data-key="${escapeHtml(album.albumKey)}">${hist?.rating ? `Editar nota (${hist.rating}/10)` : 'Avaliar 1–10'}</button>
+          <button class="btn btn-neutral" data-action="rate" data-key="${escapeHtml(album.albumKey)}">${hist?.rating ? `Editar nota (${hist.rating}/10)` : 'Avaliar'}</button>
           <button class="btn btn-primary" data-action="spotify" data-key="${escapeHtml(album.albumKey)}">Abrir no Spotify</button>
         </div>
       </div>
