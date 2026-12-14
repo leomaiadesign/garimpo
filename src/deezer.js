@@ -47,6 +47,19 @@ export function extractAlbumHighlights(tracks, primaryArtistName = '') {
 }
 
 /**
+ * Detect whether a signed Deezer preview CDN URL (`hdnea=exp=<unix>...`) has expired.
+ * Treats URLs expiring within 30 seconds as expired.
+ */
+export function isDeezerPreviewExpired(previewUrl, nowMs = Date.now()) {
+  if (!previewUrl) return true;
+  const match = String(previewUrl).match(/[?&=~]exp=(\d+)/);
+  if (!match) return false;
+  const expSec = Number(match[1]);
+  if (!Number.isFinite(expSec)) return false;
+  return nowMs >= (expSec - 30) * 1000;
+}
+
+/**
  * Pick the top N most popular tracks in an album (by Deezer rank),
  * preferring playable 30s previews first and deduplicating repeated titles.
  */
@@ -67,6 +80,7 @@ export function pickCuratedTopTracks(tracks, limit = 3) {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     deduped.push({
+      id: t.id || null,
       title: String(t.title).trim(),
       rank: Number(t.rank || 0),
       duration: Number(t.duration || 0),
@@ -346,9 +360,19 @@ export class DeezerClient {
     }
   }
 
-  async getAlbumDetails(albumId) {
-    const cacheKey = `deezer:album-detail:v3:${albumId}`;
-    if (this.cache) {
+  async getTrackPreview(trackId) {
+    if (!trackId) return '';
+    try {
+      const data = await this.fetchJson(`/track/${trackId}`, null, 0);
+      return String(data?.preview || '');
+    } catch {
+      return '';
+    }
+  }
+
+  async getAlbumDetails(albumId, { bypassCache = false } = {}) {
+    const cacheKey = `deezer:album-detail:v4:${albumId}`;
+    if (!bypassCache && this.cache) {
       const cached = this.cache.get(cacheKey);
       if (cached !== undefined) return cached;
     }
@@ -371,6 +395,7 @@ export class DeezerClient {
         curatedTracks,
         featuredArtists,
         tracks: tracks.slice(0, 20).map((t) => ({
+          id: t.id || null,
           title: t.title,
           rank: t.rank || 0,
           duration: t.duration || 0,

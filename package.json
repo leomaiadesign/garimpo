@@ -1,6 +1,6 @@
 {
   "name": "garimpo",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Web app (GitHub Pages) e CLI para descobrir novos álbuns inteiros a partir dos seus artistas do Spotify, com Horizontes, Lore dos discos e avaliações de 1 a 10.",
   "type": "module",
   "bin": {

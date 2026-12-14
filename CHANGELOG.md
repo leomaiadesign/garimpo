@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.2 — 2026-12-14
+- Corrigida a reprodução das prévias de 30s do Deezer (`Não foi possível reproduzir a prévia de áudio`): links assinados que expiram após 15 minutos no cache agora são detectados e renovados automaticamente ao abrir a ficha do disco e com nova tentativa automática no clique do play.
+
 ## 1.2.1 — 2026-12-14
 - Adicionado o botão **Ignorar** nas linhas de **Quero ouvir** (na aba Histórico) e no rodapé da janela **Ficha do disco**, permitindo dispensar álbuns que você não gostou direto para **Ignorados**.
 

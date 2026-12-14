@@ -26,7 +26,7 @@ import {
   startSpotifyLogin,
 } from './spotify-web.js';
 import { getWebAlbumLore, testGeminiApiKey } from './lore-web.js';
-import { pickCuratedTopTracks } from '../src/deezer.js';
+import { isDeezerPreviewExpired, pickCuratedTopTracks } from '../src/deezer.js';
 import { normalizeText } from '../src/filters.js';
 import {
   extractProfileFeedback,
@@ -113,7 +113,8 @@ const state = {
   settingsAiMessage: '',
 
   // Audio preview state
-  playingPreviewUrl: '',
+  playingPreviewKey: '',
+  loadingPreviewKey: '',
 
   // Toast
   toast: null,
@@ -121,6 +122,7 @@ const state = {
 
 let audioEl = null;
 let toastTimer = null;
+let previewSeq = 0;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -164,40 +166,147 @@ function showToast(text) {
 }
 
 function stopAudioPreview() {
+  previewSeq++;
   if (audioEl) {
     try {
       audioEl.pause();
-      audioEl.src = '';
+      audioEl.removeAttribute('src');
+      audioEl.load();
     } catch {
       // ignore
     }
   }
-  state.playingPreviewUrl = '';
+  state.playingPreviewKey = '';
+  state.loadingPreviewKey = '';
 }
 
-function toggleAudioPreview(previewUrl) {
-  if (!previewUrl) return;
-  if (state.playingPreviewUrl === previewUrl) {
+function ensureAudioElement() {
+  if (!audioEl) {
+    audioEl = new Audio();
+    audioEl.addEventListener('ended', () => {
+      state.playingPreviewKey = '';
+      render();
+    });
+  }
+  return audioEl;
+}
+
+function updateModalTrackPreviewUrl(trackKey, trackId, trackTitle, freshUrl) {
+  if (!state.loreModalAlbum || !freshUrl) return;
+  const normTarget = normalizeText(trackTitle || '');
+  const patchList = (list) =>
+    Array.isArray(list)
+      ? list.map((t) => {
+          const idMatch = trackId && String(t.id || '') === String(trackId);
+          const keyMatch = String(t.id || normalizeText(t.title) || t.preview) === trackKey;
+          const titleMatch = normTarget && normalizeText(t.title) === normTarget;
+          return idMatch || keyMatch || titleMatch ? { ...t, preview: freshUrl } : t;
+        })
+      : list;
+
+  state.loreModalAlbum = {
+    ...state.loreModalAlbum,
+    curatedTracks: patchList(state.loreModalAlbum.curatedTracks),
+    tracks: patchList(state.loreModalAlbum.tracks),
+  };
+}
+
+async function resolveFreshTrackPreview({ trackKey, trackId, albumId, trackTitle }) {
+  if (trackId) {
+    const directUrl = await deezer.getTrackPreview(trackId);
+    if (directUrl) {
+      updateModalTrackPreviewUrl(trackKey, trackId, trackTitle, directUrl);
+      cache.flush();
+      return directUrl;
+    }
+  }
+
+  const targetAlbumId = albumId || state.loreModalAlbum?.deezerAlbumId;
+  if (targetAlbumId) {
+    const details = await deezer.getAlbumDetails(targetAlbumId, { bypassCache: true });
+    cache.flush();
+    if (details) {
+      const pool = [...(details.curatedTracks || []), ...(details.tracks || [])];
+      const normTarget = normalizeText(trackTitle || '');
+      const matched =
+        (trackId && pool.find((t) => String(t.id || '') === String(trackId))) ||
+        (normTarget && pool.find((t) => normalizeText(t.title) === normTarget)) ||
+        null;
+
+      if (state.loreModalAlbum && String(state.loreModalAlbum.deezerAlbumId || '') === String(targetAlbumId)) {
+        state.loreModalAlbum = {
+          ...state.loreModalAlbum,
+          curatedTracks: details.curatedTracks || state.loreModalAlbum.curatedTracks,
+          tracks: details.tracks || state.loreModalAlbum.tracks,
+        };
+      }
+      if (matched?.preview) return matched.preview;
+    }
+  }
+  return '';
+}
+
+async function toggleAudioPreview({ previewUrl, trackKey, trackId, albumId, trackTitle }) {
+  if (!trackKey && !previewUrl) return;
+  const activeKey = trackKey || previewUrl;
+
+  if (state.playingPreviewKey === activeKey || state.loadingPreviewKey === activeKey) {
     stopAudioPreview();
     render();
     return;
   }
 
   stopAudioPreview();
-  if (!audioEl) {
-    audioEl = new Audio();
-    audioEl.addEventListener('ended', () => {
-      state.playingPreviewUrl = '';
-      render();
-    });
+  const seq = previewSeq;
+  const audio = ensureAudioElement();
+
+  const playUrlNow = async (url) => {
+    audio.src = url;
+    state.playingPreviewKey = activeKey;
+    state.loadingPreviewKey = '';
+    render();
+    await audio.play();
+  };
+
+  if (previewUrl && !isDeezerPreviewExpired(previewUrl)) {
+    try {
+      await playUrlNow(previewUrl);
+      return;
+    } catch {
+      if (seq !== previewSeq) return;
+      // Signed URL may still have been rejected/expired; try one silent refresh
+    }
   }
-  audioEl.src = previewUrl;
-  state.playingPreviewUrl = previewUrl;
-  audioEl.play().catch(() => {
-    state.playingPreviewUrl = '';
-    showToast('Não foi possível reproduzir a prévia de áudio.');
-  });
+
+  state.playingPreviewKey = '';
+  state.loadingPreviewKey = activeKey;
   render();
+
+  const freshUrl = await resolveFreshTrackPreview({
+    trackKey: activeKey,
+    trackId,
+    albumId,
+    trackTitle,
+  });
+  if (seq !== previewSeq) return;
+
+  if (!freshUrl) {
+    state.loadingPreviewKey = '';
+    state.playingPreviewKey = '';
+    showToast('Não foi possível reproduzir a prévia de áudio.');
+    render();
+    return;
+  }
+
+  try {
+    await playUrlNow(freshUrl);
+  } catch {
+    if (seq !== previewSeq) return;
+    state.loadingPreviewKey = '';
+    state.playingPreviewKey = '';
+    showToast('Não foi possível reproduzir a prévia de áudio.');
+    render();
+  }
 }
 
 function parseManualArtists(raw) {
@@ -609,8 +718,18 @@ async function ensureAlbumEnriched(album) {
     }
   }
 
-  if (target.deezerAlbumId && (!target.curatedTracks?.length || !target.tracks?.length || !target.year || !target.duration)) {
-    const details = await deezer.getAlbumDetails(target.deezerAlbumId);
+  const existingTracks = [...(target.curatedTracks || []), ...(target.tracks || [])];
+  const hasStaleOrMissingPreview =
+    existingTracks.length > 0 &&
+    existingTracks.some((t) => !t.id || isDeezerPreviewExpired(t.preview));
+
+  if (
+    target.deezerAlbumId &&
+    (!target.curatedTracks?.length || !target.tracks?.length || !target.year || !target.duration || hasStaleOrMissingPreview)
+  ) {
+    const details = await deezer.getAlbumDetails(target.deezerAlbumId, {
+      bypassCache: hasStaleOrMissingPreview,
+    });
     const spotifyLink = spotify.isAuthenticated() && !target.spotifyExactMatch
       ? await spotify.findAlbumUrl(target.artist, target.title)
       : { url: target.spotifyUrl, exact: Boolean(target.spotifyExactMatch) };
@@ -1414,7 +1533,9 @@ function renderLoreModal() {
             </div>
             <div class="tracks-list">
               ${topPreviews.map((t, idx) => {
-                const isPlaying = t.preview && state.playingPreviewUrl === t.preview;
+                const trackKey = String(t.id || normalizeText(t.title) || t.preview);
+                const isPlaying = state.playingPreviewKey === trackKey;
+                const isTrackLoading = state.loadingPreviewKey === trackKey;
                 return `
                   <div class="track-row ${isPlaying ? 'is-playing' : ''}">
                     <span style="min-width:0;display:flex;align-items:center;gap:8px;">
@@ -1422,8 +1543,8 @@ function renderLoreModal() {
                       <span>${escapeHtml(t.title)}</span>
                       ${idx === 0 && t.rank > 0 ? '<span class="badge badge-subtle">Destaque</span>' : ''}
                     </span>
-                    ${t.preview
-                      ? `<button class="btn btn-neutral btn-sm" data-action="toggle-preview" data-url="${escapeHtml(t.preview)}">${isPlaying ? 'Pausar' : 'Ouvir 30s'}</button>`
+                    ${t.preview || t.id
+                      ? `<button class="btn btn-neutral btn-sm" data-action="toggle-preview" data-track-key="${escapeHtml(trackKey)}" data-track-id="${escapeHtml(t.id || '')}" data-album-id="${escapeHtml(album.deezerAlbumId || '')}" data-track-title="${escapeHtml(t.title)}" data-url="${escapeHtml(t.preview || '')}" ${isTrackLoading ? 'disabled' : ''}>${isTrackLoading ? 'Carregando...' : isPlaying ? 'Pausar' : 'Ouvir 30s'}</button>`
                       : `<span style="font-size:12px;color:var(--color-ash);">${formatDuration(t.duration)}</span>`}
                   </div>
                 `;
@@ -1958,7 +2079,13 @@ document.addEventListener('click', async (e) => {
   }
 
   if (action === 'toggle-preview') {
-    toggleAudioPreview(target.dataset.url || '');
+    toggleAudioPreview({
+      previewUrl: target.dataset.url || '',
+      trackKey: target.dataset.trackKey || '',
+      trackId: target.dataset.trackId || '',
+      albumId: target.dataset.albumId || '',
+      trackTitle: target.dataset.trackTitle || '',
+    });
     return;
   }
 
