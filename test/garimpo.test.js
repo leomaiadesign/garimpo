@@ -783,7 +783,7 @@ test('web version stays in sync with package.json and web/seed-data.js contains 
   const { DEFAULT_SPOTIFY_CLIENT_ID, SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '1.2.2');
+  assert.equal(WEB_VERSION, '1.3.0');
   assert.ok(DEFAULT_SPOTIFY_CLIENT_ID.length >= 16);
   assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 54);
   assert.ok((SEED_AI_USAGE.calls || 0) >= 133);

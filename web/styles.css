@@ -1087,6 +1087,8 @@ img {
 }
 
 .track-row {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1100,7 +1102,49 @@ img {
 
 .track-row.is-playing {
   border-color: var(--color-obsidian);
-  background: var(--color-subtle);
+  cursor: pointer;
+}
+
+.track-progress-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  background: var(--color-paper);
+  pointer-events: none;
+  transition: width 0.14s linear;
+}
+
+.track-progress-line {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2.5px;
+  z-index: 1;
+  background: var(--color-ember);
+  pointer-events: none;
+  transition: width 0.14s linear;
+}
+
+.track-row-info,
+.track-row-controls {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.track-row-controls {
+  flex-shrink: 0;
+}
+
+.track-timer {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-steel);
+  white-space: nowrap;
 }
 
 /* 1-10 Rating Scale */
@@ -1326,6 +1370,23 @@ img {
   border-radius: var(--radius-pill);
   background: var(--color-ember);
   flex-shrink: 0;
+}
+
+.toast-undo {
+  background: var(--color-snow);
+  color: var(--color-obsidian);
+  border: none;
+  border-radius: 10px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-left: auto;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease;
+}
+
+.toast-undo:hover {
+  background: var(--color-paper);
 }
 
 /* Responsive */

@@ -115,9 +115,12 @@ const state = {
   // Audio preview state
   playingPreviewKey: '',
   loadingPreviewKey: '',
+  previewCurrentTime: 0,
+  previewDuration: 30,
 
-  // Toast
-  toast: null,
+  // Toast & Undo
+  toast: null, // { text, hasUndo }
+  pendingUndo: null,
 };
 
 let audioEl = null;
@@ -155,14 +158,52 @@ function formatDateBR(isoDate) {
   return `${d}/${m}/${y}`;
 }
 
-function showToast(text) {
+function showToast(text, { undo = null } = {}) {
   if (toastTimer) window.clearTimeout(toastTimer);
-  state.toast = text;
+  state.pendingUndo = undo;
+  state.toast = { text, hasUndo: Boolean(undo) };
   render();
   toastTimer = window.setTimeout(() => {
     state.toast = null;
+    state.pendingUndo = null;
     render();
-  }, 3200);
+  }, undo ? 7500 : 3200);
+}
+
+function applyPendingUndo() {
+  const undo = state.pendingUndo;
+  if (!undo) return;
+  state.pendingUndo = null;
+
+  if (undo.prevItem) {
+    markWebAlbum(undo.albumKey, undo.prevItem);
+    showToast(`Restaurado: ${undo.prevItem.title}`);
+  } else {
+    removeWebAlbum(undo.albumKey);
+    showToast('Ação desfeita.');
+  }
+}
+
+function formatPreviewTime(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function syncPlayingTrackProgressDom() {
+  const row = document.querySelector('.track-row.is-playing');
+  if (!row) return;
+  const duration = state.previewDuration > 0 ? state.previewDuration : 30;
+  const pct = Math.max(0, Math.min(100, (state.previewCurrentTime / duration) * 100));
+  const fill = row.querySelector('.track-progress-fill');
+  const line = row.querySelector('.track-progress-line');
+  const timer = row.querySelector('.track-timer');
+  if (fill) fill.style.width = `${pct.toFixed(1)}%`;
+  if (line) line.style.width = `${pct.toFixed(1)}%`;
+  if (timer) {
+    timer.textContent = `${formatPreviewTime(state.previewCurrentTime)} / ${formatPreviewTime(duration)}`;
+  }
 }
 
 function stopAudioPreview() {
@@ -178,13 +219,30 @@ function stopAudioPreview() {
   }
   state.playingPreviewKey = '';
   state.loadingPreviewKey = '';
+  state.previewCurrentTime = 0;
+  state.previewDuration = 30;
 }
 
 function ensureAudioElement() {
   if (!audioEl) {
     audioEl = new Audio();
+    audioEl.addEventListener('loadedmetadata', () => {
+      if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+        state.previewDuration = audioEl.duration;
+        syncPlayingTrackProgressDom();
+      }
+    });
+    audioEl.addEventListener('timeupdate', () => {
+      state.previewCurrentTime = audioEl.currentTime || 0;
+      if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+        state.previewDuration = audioEl.duration;
+      }
+      syncPlayingTrackProgressDom();
+    });
     audioEl.addEventListener('ended', () => {
       state.playingPreviewKey = '';
+      state.previewCurrentTime = 0;
+      state.previewDuration = 30;
       render();
     });
   }
@@ -847,8 +905,11 @@ function confirmRateModal({ withRating = true } = {}) {
 function saveAlbumAction(album) {
   const existing = loadWebHistory().items[album.albumKey];
   if (existing?.status === 'salvo') {
+    const prevItem = { ...existing };
     removeWebAlbum(album.albumKey);
-    showToast(`Removido de Quero ouvir: ${album.title}`);
+    showToast(`Removido de Quero ouvir: ${album.title}`, {
+      undo: { albumKey: album.albumKey, prevItem },
+    });
   } else {
     markWebAlbum(album.albumKey, {
       title: album.title,
@@ -865,6 +926,7 @@ function saveAlbumAction(album) {
 }
 
 function ignoreAlbumAction(album) {
+  const existing = loadWebHistory().items[album.albumKey];
   markWebAlbum(album.albumKey, {
     title: album.title,
     artist: album.artist,
@@ -878,7 +940,9 @@ function ignoreAlbumAction(album) {
     stopAudioPreview();
     state.loreModalAlbum = null;
   }
-  showToast(`Ignorado: ${album.title} (oculto das próximas buscas)`);
+  showToast(`Ignorado: ${album.title}`, {
+    undo: { albumKey: album.albumKey, prevItem: existing ? { ...existing } : null },
+  });
   render();
 }
 
@@ -1536,16 +1600,25 @@ function renderLoreModal() {
                 const trackKey = String(t.id || normalizeText(t.title) || t.preview);
                 const isPlaying = state.playingPreviewKey === trackKey;
                 const isTrackLoading = state.loadingPreviewKey === trackKey;
+                const duration = state.previewDuration > 0 ? state.previewDuration : 30;
+                const pct = isPlaying ? Math.max(0, Math.min(100, (state.previewCurrentTime / duration) * 100)) : 0;
                 return `
-                  <div class="track-row ${isPlaying ? 'is-playing' : ''}">
-                    <span style="min-width:0;display:flex;align-items:center;gap:8px;">
+                  <div class="track-row ${isPlaying ? 'is-playing' : ''}" ${isPlaying ? 'data-seek-preview="1" title="Clique para avançar ou voltar na prévia"' : ''}>
+                    ${isPlaying ? `
+                      <div class="track-progress-fill" style="width:${pct.toFixed(1)}%;"></div>
+                      <div class="track-progress-line" style="width:${pct.toFixed(1)}%;"></div>
+                    ` : ''}
+                    <span class="track-row-info" style="min-width:0;">
                       <span style="color:var(--color-fog);">${String(idx + 1).padStart(2, '0')}</span>
                       <span>${escapeHtml(t.title)}</span>
                       ${idx === 0 && t.rank > 0 ? '<span class="badge badge-subtle">Destaque</span>' : ''}
                     </span>
-                    ${t.preview || t.id
-                      ? `<button class="btn btn-neutral btn-sm" data-action="toggle-preview" data-track-key="${escapeHtml(trackKey)}" data-track-id="${escapeHtml(t.id || '')}" data-album-id="${escapeHtml(album.deezerAlbumId || '')}" data-track-title="${escapeHtml(t.title)}" data-url="${escapeHtml(t.preview || '')}" ${isTrackLoading ? 'disabled' : ''}>${isTrackLoading ? 'Carregando...' : isPlaying ? 'Pausar' : 'Ouvir 30s'}</button>`
-                      : `<span style="font-size:12px;color:var(--color-ash);">${formatDuration(t.duration)}</span>`}
+                    <div class="track-row-controls">
+                      ${isPlaying ? `<span class="track-timer">${formatPreviewTime(state.previewCurrentTime)} / ${formatPreviewTime(duration)}</span>` : ''}
+                      ${t.preview || t.id
+                        ? `<button class="btn btn-neutral btn-sm" data-action="toggle-preview" data-track-key="${escapeHtml(trackKey)}" data-track-id="${escapeHtml(t.id || '')}" data-album-id="${escapeHtml(album.deezerAlbumId || '')}" data-track-title="${escapeHtml(t.title)}" data-url="${escapeHtml(t.preview || '')}" ${isTrackLoading ? 'disabled' : ''}>${isTrackLoading ? 'Carregando...' : isPlaying ? 'Pausar' : 'Ouvir 30s'}</button>`
+                        : `<span style="font-size:12px;color:var(--color-ash);">${formatDuration(t.duration)}</span>`}
+                    </div>
                   </div>
                 `;
               }).join('')}
@@ -1562,7 +1635,7 @@ function renderLoreModal() {
             <button class="btn btn-ghost" data-action="ignore" data-key="${escapeHtml(album.albumKey)}">Ignorar</button>
           ` : ''}
           ${hist?.status !== 'ouvido' ? `
-            <button class="btn ${hist?.status === 'salvo' ? 'btn-saved' : 'btn-neutral'}" data-action="save-album" data-key="${escapeHtml(album.albumKey)}">${hist?.status === 'salvo' ? 'Salvo · Quero ouvir' : 'Salvar para ouvir'}</button>
+            <button class="btn ${hist?.status === 'salvo' ? 'btn-ghost' : 'btn-neutral'}" data-action="save-album" data-key="${escapeHtml(album.albumKey)}">${hist?.status === 'salvo' ? 'Remover de Quero ouvir' : 'Salvar para ouvir'}</button>
           ` : ''}
           <button class="btn btn-neutral" data-action="rate" data-key="${escapeHtml(album.albumKey)}">${hist?.rating ? `Editar nota (${hist.rating}/10)` : 'Avaliar'}</button>
           <button class="btn btn-primary" data-action="spotify" data-key="${escapeHtml(album.albumKey)}">Abrir no Spotify</button>
@@ -1843,7 +1916,8 @@ function render() {
     ${state.toast ? `
       <div class="toast" role="status">
         <span class="toast-dot"></span>
-        <span>${escapeHtml(state.toast)}</span>
+        <span>${escapeHtml(typeof state.toast === 'string' ? state.toast : state.toast.text)}</span>
+        ${state.toast.hasUndo ? `<button class="toast-undo" data-action="undo-toast">Desfazer</button>` : ''}
       </div>
     ` : ''}
   `;
@@ -1947,6 +2021,17 @@ function bindDomEvents() {
 document.addEventListener('click', async (e) => {
   const target = e.target.closest('[data-action]');
   if (!target) {
+    const seekRow = e.target.closest('.track-row.is-playing[data-seek-preview]');
+    if (seekRow && audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+      const rect = seekRow.getBoundingClientRect();
+      const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0;
+      audioEl.currentTime = ratio * audioEl.duration;
+      state.previewCurrentTime = audioEl.currentTime;
+      state.previewDuration = audioEl.duration;
+      syncPlayingTrackProgressDom();
+      return;
+    }
+
     const card = e.target.closest('[data-card-open]');
     if (card) {
       const album = findAlbumByKey(card.dataset.cardOpen);
@@ -1956,6 +2041,11 @@ document.addEventListener('click', async (e) => {
   }
 
   const action = target.dataset.action;
+
+  if (action === 'undo-toast') {
+    applyPendingUndo();
+    return;
+  }
 
   if (action === 'close-backdrop') {
     if (e.target !== target) return;
@@ -2071,8 +2161,11 @@ document.addEventListener('click', async (e) => {
 
   if (action === 'remove-history') {
     const key = target.dataset.key;
+    const existing = key ? loadWebHistory().items[key] : null;
     if (key && removeWebAlbum(key)) {
-      showToast('Removido do histórico.');
+      showToast('Removido do histórico.', {
+        undo: existing ? { albumKey: key, prevItem: { ...existing } } : null,
+      });
       render();
     }
     return;
@@ -2122,8 +2215,12 @@ document.addEventListener('click', async (e) => {
 
   if (action === 'unmark-rate') {
     if (state.rateModal) {
-      removeWebAlbum(state.rateModal.album.albumKey);
-      showToast(`Desmarcado: ${state.rateModal.album.title}`);
+      const albumKey = state.rateModal.album.albumKey;
+      const existing = loadWebHistory().items[albumKey];
+      removeWebAlbum(albumKey);
+      showToast(`Desmarcado: ${state.rateModal.album.title}`, {
+        undo: existing ? { albumKey, prevItem: { ...existing } } : null,
+      });
       state.rateModal = null;
       render();
     }

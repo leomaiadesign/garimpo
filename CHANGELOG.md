@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 — 2026-12-15
+- **Botão `Desfazer` nas notificações e proteção contra perda em Quero ouvir:** ao remover um álbum de *Quero ouvir*, ignorar, desmarcar avaliação ou excluir do histórico, aparece um botão **`Desfazer`** por 7,5s para restaurar na hora. Na Ficha do disco, o botão agora deixa explícito **`Remover de Quero ouvir`**.
+- **Barra de progressão nas prévias de 30s:** a faixa em reprodução na Ficha do disco agora mostra barra de progresso em tempo real, cronômetro (`0:XX / 0:30`) e permite clicar na linha para avançar/voltar.
+
 ## 1.2.2 — 2026-12-14
 - Corrigida a reprodução das prévias de 30s do Deezer (`Não foi possível reproduzir a prévia de áudio`): links assinados que expiram após 15 minutos no cache agora são detectados e renovados automaticamente ao abrir a ficha do disco e com nova tentativa automática no clique do play.
 
