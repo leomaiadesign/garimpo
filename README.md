@@ -98,6 +98,6 @@ node ./bin/garimpo.js
 
 ## Autor e licença
 
-Criado por **Léo Maia** (designer) — [Behance](https://www.behance.net/leomaia_design) · [GitHub](https://github.com/leomaiadesign).
+Criado por **Léo Maia** — [Behance](https://www.behance.net/leomaia_design) · [GitHub](https://github.com/leomaiadesign).
 
 Distribuído sob a licença [MIT](./LICENSE).
