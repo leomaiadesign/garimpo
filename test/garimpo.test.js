@@ -14,6 +14,7 @@ import {
   buildSpotifySearchUrl,
 } from '../src/filters.js';
 import {
+  DeezerClient,
   pickBestArtistMatch,
   extractAlbumHighlights,
   pickCuratedTopTracks,
@@ -783,16 +784,17 @@ test('web version stays in sync with package.json and web/seed-data.js contains 
   const { DEFAULT_SPOTIFY_CLIENT_ID, SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '1.3.0');
+  assert.equal(WEB_VERSION, '2.0.0');
   assert.ok(DEFAULT_SPOTIFY_CLIENT_ID.length >= 16);
-  assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 54);
-  assert.ok((SEED_AI_USAGE.calls || 0) >= 133);
+  assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 0);
+  assert.equal(SEED_AI_USAGE.calls || 0, 0);
 
   const seedSource = readFileSync(new URL('../web/seed-data.js', import.meta.url), 'utf8');
   assert.equal(/AIza[0-9A-Za-z_-]{20,}/.test(seedSource), false);
   assert.equal(seedSource.includes('accessToken'), false);
   assert.equal(seedSource.includes('refreshToken'), false);
   assert.equal(seedSource.includes('geminiApiKey'), false);
+  assert.equal(seedSource.includes('groqApiKey'), false);
 });
 
 test('web Spotify helpers normalize Redirect URI and construct valid PKCE authorize URLs', async () => {
@@ -907,4 +909,71 @@ test('TERRITORIES holds 14 worlds and expandArtistsOrGenres expands genres along
   assert.deepEqual(res.matchedGenres, ['Jazz Noturno']);
   assert.ok(res.seeds.some((s) => s.name === 'Don Toliver'));
   assert.ok(res.seeds.length >= 6);
+});
+
+test('detectDevicePlatform distinguishes iPhone, iPad, Android, Mac, Windows, and Linux', async () => {
+  const { detectDevicePlatform } = await import('../web/spotify-web.js');
+
+  assert.deepEqual(
+    detectDevicePlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 5),
+    { os: 'ios', isMobile: true, label: 'iPhone / iPad' }
+  );
+  assert.deepEqual(
+    detectDevicePlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5),
+    { os: 'ios', isMobile: true, label: 'iPhone / iPad' }
+  );
+  assert.deepEqual(
+    detectDevicePlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8)', 5),
+    { os: 'android', isMobile: true, label: 'Android' }
+  );
+  assert.deepEqual(
+    detectDevicePlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)', 0),
+    { os: 'macos', isMobile: false, label: 'Mac' }
+  );
+  assert.deepEqual(
+    detectDevicePlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 0),
+    { os: 'windows', isMobile: false, label: 'Windows' }
+  );
+  assert.deepEqual(
+    detectDevicePlatform('Mozilla/5.0 (X11; Linux x86_64)', 0),
+    { os: 'linux', isMobile: false, label: 'Linux' }
+  );
+});
+
+test('lore-web exposes free Gemini and Groq providers and parses Groq completion text', async () => {
+  const { AI_PROVIDERS, extractGroqCompletionText } = await import('../web/lore-web.js');
+  assert.equal(AI_PROVIDERS.gemini.badge, 'Grátis');
+  assert.equal(AI_PROVIDERS.groq.badge, 'Grátis');
+  assert.equal(
+    extractGroqCompletionText({
+      choices: [{ message: { content: '  Um disco   íntimo sobre   amizade.  ' } }],
+    }),
+    'Um disco íntimo sobre amizade.'
+  );
+});
+
+test('DeezerClient.searchArtists deduplicates matches and returns photos for picker autocomplete', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: 1, name: 'Milo j', picture_medium: 'https://img.example/milo1.jpg', nb_fan: 500000 },
+          { id: 2, name: 'Milo J', picture_medium: 'https://img.example/milo2.jpg', nb_fan: 10 },
+          { id: 3, name: 'Milo Greene', picture_medium: 'https://img.example/greene.jpg', nb_fan: 80000 },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+
+  try {
+    const client = new DeezerClient({ useCache: false });
+    const artists = await client.searchArtists('Milo', 5);
+    assert.equal(artists.length, 2);
+    assert.equal(artists[0].name, 'Milo j');
+    assert.equal(artists[0].image, 'https://img.example/milo1.jpg');
+    assert.equal(artists[1].name, 'Milo Greene');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

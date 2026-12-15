@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0 — 2026-12-15
+- **Lançamento compartilhável com amigos (100% gratuito e sem criar conta):**
+  - **Perfil Musical salvo:** qualquer pessoa monta seu gosto em 15 segundos buscando artistas favoritos (com foto e autocomplete do catálogo) — fica salvo localmente no navegador e já abre direto nas recomendações personalizadas nas próximas visitas, evoluindo com as notas de 1 a 10 sem depender do limite de contas do Spotify.
+  - **Dados iniciais limpos para novos visitantes:** removida a carga pessoal do repositório público (preservando os dados que você já tem salvos no seu navegador + backup JSON).
+  - **Detecção automática de dispositivo (`detectDevicePlatform`):** links do Spotify abrem com segurança no navegador no celular (iPhone/Android) e mantêm abertura desktop opcional no Mac/Windows/Linux.
+  - **Lore com IA gratuita sob demanda:** aviso claro na Ficha do disco + botão para gerar resumo com IA na hora, com suporte em Configurações ao **Google Gemini (grátis)** e **Groq · Llama 3.3 (grátis)** + links diretos para criar a chave.
+  - **Spotify simplificado:** conexão direta em 1 clique para contas autorizadas, tratamento amigável de erro `403` e guia avançado recolhido em Configurações.
+
 ## 1.3.0 — 2026-12-15
 - **Botão `Desfazer` nas notificações e proteção contra perda em Quero ouvir:** ao remover um álbum de *Quero ouvir*, ignorar, desmarcar avaliação ou excluir do histórico, aparece um botão **`Desfazer`** por 7,5s para restaurar na hora. Na Ficha do disco, o botão agora deixa explícito **`Remover de Quero ouvir`**.
 - **Barra de progressão nas prévias de 30s:** a faixa em reprodução na Ficha do disco agora mostra barra de progresso em tempo real, cronômetro (`0:XX / 0:30`) e permite clicar na linha para avançar/voltar.

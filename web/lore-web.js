@@ -3,7 +3,30 @@ import { recordWebAiUsage } from './storage.js';
 
 const LORE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const GEMINI_LORE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+export const GROQ_LORE_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+
+export const AI_PROVIDERS = {
+  gemini: {
+    id: 'gemini',
+    name: 'Google Gemini',
+    shortName: 'Gemini IA',
+    badge: 'Grátis',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    keyLabel: 'Google AI Studio',
+    placeholder: 'Cole sua chave do Google AI Studio (AIza...)',
+  },
+  groq: {
+    id: 'groq',
+    name: 'Groq (Llama 3.3)',
+    shortName: 'Groq IA',
+    badge: 'Grátis',
+    keyUrl: 'https://console.groq.com/keys',
+    keyLabel: 'Groq Console',
+    placeholder: 'Cole sua chave do Groq (gsk_...)',
+  },
+};
 
 const ALBUM_CUES_RX = /\b(?:album|álbum|disco|mixtape|ep|lp|studio\s+album|álbum\s+de\s+estúdio|collaborative|colaborativo|lançado|released)\b/i;
 const ARTIST_CUES_RX = /\b(?:singer|rapper|musician|band|duo|group|producer|songwriter|cantor|cantora|músico|musicista|banda|dupla|grupo|produtor|compositor|compositora|mc)\b/i;
@@ -226,9 +249,53 @@ export function extractGeminiInteractionText(data) {
   return chunks.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-export async function testGeminiApiKey(apiKey) {
+export function extractGroqCompletionText(data) {
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') {
+    return content.replace(/\s+/g, ' ').trim();
+  }
+  return '';
+}
+
+export async function testAiApiKey(provider, apiKey) {
   if (!apiKey) return { ok: false, error: 'Chave vazia.' };
   let lastError = 'Falha desconhecida';
+
+  if (provider === 'groq') {
+    for (const model of GROQ_LORE_MODELS) {
+      try {
+        const res = await fetch(GROQ_CHAT_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: 'Responda apenas: OK' }],
+            max_tokens: 12,
+            temperature: 0,
+          }),
+        });
+        if (res.ok) return { ok: true, model };
+        const text = await res.text();
+        let msg = `HTTP ${res.status}`;
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed?.error?.message) msg = `HTTP ${res.status}: ${parsed.error.message}`;
+        } catch {
+          // ignore
+        }
+        lastError = msg;
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, error: msg };
+        }
+      } catch (err) {
+        lastError = err.message || String(err);
+      }
+    }
+    return { ok: false, error: lastError };
+  }
 
   for (const model of GEMINI_LORE_MODELS) {
     try {
@@ -262,9 +329,11 @@ export async function testGeminiApiKey(apiKey) {
   return { ok: false, error: lastError };
 }
 
-async function fetchGeminiAlbumLore(album, apiKey, wikiContext = null) {
-  if (!apiKey) return { lore: null, error: null };
+export async function testGeminiApiKey(apiKey) {
+  return testAiApiKey('gemini', apiKey);
+}
 
+function buildAlbumLorePrompt(album, wikiContext = null) {
   const facts = [
     `Álbum: "${album.title}"`,
     `Artista: ${album.artist}`,
@@ -285,7 +354,7 @@ async function fetchGeminiAlbumLore(album, apiKey, wikiContext = null) {
     .filter(Boolean)
     .join('\n');
 
-  const prompt =
+  return (
     `Você é um curador musical escrevendo em português do Brasil.\n` +
     `Escreva a "lore" do álbum abaixo em um único parágrafo corrido (3 a 4 frases naturais e envolventes, entre 280 e 480 caracteres, SEM markdown, SEM asteriscos, SEM bullet points, SEM saudações ou gírias de abertura como "Cara," — vá direto ao ponto sobre o disco).\n` +
     `Foque no que ajuda a decidir qual disco ouvir primeiro:\n` +
@@ -293,7 +362,75 @@ async function fetchGeminiAlbumLore(album, apiKey, wikiContext = null) {
     `2. Qual é a atmosfera sonora e a sensação/emoção que ele desperta ao ouvir do começo ao fim.\n` +
     `3. Um motivo convidativo para dar o play.\n` +
     `Não invente fatos, datas ou histórias que não sejam reais; se for um disco muito recente ou pouco documentado, foque na estética, nas participações/faixas e no clima do projeto.\n\n` +
-    facts;
+    facts
+  );
+}
+
+async function fetchGroqAlbumLore(album, apiKey, wikiContext = null) {
+  if (!apiKey) return { lore: null, error: null };
+  const prompt = buildAlbumLorePrompt(album, wikiContext);
+
+  let lastStatus = null;
+  for (const model of GROQ_LORE_MODELS) {
+    try {
+      const res = await fetch(GROQ_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.5,
+          max_tokens: 260,
+        }),
+      });
+
+      if (!res.ok) {
+        lastStatus = res.status;
+        if (res.status === 401 || res.status === 403) {
+          return { lore: null, error: `HTTP ${res.status}` };
+        }
+        continue;
+      }
+
+      const data = await res.json();
+      const rawText = extractGroqCompletionText(data)
+        .replace(/[*_`#]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!rawText) continue;
+
+      if (data.usage) {
+        recordWebAiUsage({
+          total_input_tokens: data.usage.prompt_tokens || 0,
+          total_output_tokens: data.usage.completion_tokens || 0,
+          total_tokens: data.usage.total_tokens || 0,
+        });
+      }
+
+      return {
+        lore: {
+          text: cleanWikipediaExtract(rawText, 5, 560),
+          source: 'Groq IA',
+          model,
+          tokens: data.usage?.total_tokens || 0,
+          lang: 'pt',
+        },
+        error: null,
+      };
+    } catch {
+      lastStatus = 'rede';
+    }
+  }
+
+  return { lore: null, error: lastStatus ? `HTTP ${lastStatus}` : 'indisponível' };
+}
+
+async function fetchGeminiAlbumLore(album, apiKey, wikiContext = null) {
+  if (!apiKey) return { lore: null, error: null };
+  const prompt = buildAlbumLorePrompt(album, wikiContext);
 
   let lastStatus = null;
   for (const model of GEMINI_LORE_MODELS) {
@@ -385,15 +522,58 @@ export function buildCatalogFallbackLore(album, artistBio = null) {
   };
 }
 
-export async function getWebAlbumLore(album, { cache = null, geminiApiKey = null } = {}) {
-  const aiCacheKey = `lore:v2:ai:${album.albumKey}`;
+export async function generateWebAiAlbumLore(
+  album,
+  { cache = null, provider = 'gemini', apiKey = null } = {}
+) {
+  if (!apiKey) return { lore: null, error: 'Nenhuma chave de IA configurada.' };
+  const normalizedProvider = provider === 'groq' ? 'groq' : 'gemini';
+  const aiCacheKey = `lore:v2:ai:${normalizedProvider}:${album.albumKey}`;
+
+  if (cache) {
+    const cachedAi = cache.get(aiCacheKey);
+    if (cachedAi) return { lore: cachedAi, error: null };
+  }
+
+  const wikiAlbumCacheKey = `lore:v2:wiki-album:${album.albumKey}`;
+  let wikiAlbum = cache ? cache.get(wikiAlbumCacheKey) : undefined;
+  if (wikiAlbum === undefined) {
+    wikiAlbum = await lookupWikipediaAlbum(album.title, album.artist);
+    if (cache) cache.set(wikiAlbumCacheKey, wikiAlbum, LORE_CACHE_TTL_MS);
+  }
+
+  const result =
+    normalizedProvider === 'groq'
+      ? await fetchGroqAlbumLore(album, apiKey, wikiAlbum)
+      : await fetchGeminiAlbumLore(album, apiKey, wikiAlbum);
+
+  if (result.lore && cache) {
+    cache.set(aiCacheKey, result.lore, LORE_CACHE_TTL_MS);
+    cache.flush();
+  }
+  return result;
+}
+
+export async function getWebAlbumLore(
+  album,
+  {
+    cache = null,
+    aiProvider = 'gemini',
+    aiApiKey = null,
+    geminiApiKey = null,
+    autoAi = false,
+  } = {}
+) {
+  const activeProvider = aiProvider === 'groq' ? 'groq' : 'gemini';
+  const activeKey = aiApiKey || geminiApiKey || null;
+  const aiCacheKey = `lore:v2:ai:${activeProvider}:${album.albumKey}`;
   const freeCacheKey = `lore:v2:free:${album.albumKey}`;
 
-  if (geminiApiKey && cache) {
+  if (activeKey && cache) {
     const cachedAi = cache.get(aiCacheKey);
     if (cachedAi) return cachedAi;
   }
-  if (!geminiApiKey && cache) {
+  if (!autoAi && cache) {
     const cachedFree = cache.get(freeCacheKey);
     if (cachedFree) return cachedFree;
   }
@@ -405,15 +585,13 @@ export async function getWebAlbumLore(album, { cache = null, geminiApiKey = null
     if (cache) cache.set(wikiAlbumCacheKey, wikiAlbum, LORE_CACHE_TTL_MS);
   }
 
-  if (geminiApiKey) {
-    const { lore: aiLore, error: aiError } = await fetchGeminiAlbumLore(album, geminiApiKey, wikiAlbum);
-    if (aiLore) {
-      if (cache) {
-        cache.set(aiCacheKey, aiLore, LORE_CACHE_TTL_MS);
-        cache.flush();
-      }
-      return aiLore;
-    }
+  if (autoAi && activeKey) {
+    const { lore: aiLore, error: aiError } = await generateWebAiAlbumLore(album, {
+      cache,
+      provider: activeProvider,
+      apiKey: activeKey,
+    });
+    if (aiLore) return aiLore;
 
     const fallback = wikiAlbum || (await resolveFallbackWithArtist(album, cache));
     if (cache) cache.flush();

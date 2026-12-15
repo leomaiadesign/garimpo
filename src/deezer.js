@@ -245,6 +245,46 @@ export class DeezerClient {
     }
   }
 
+  async searchArtists(query, limit = 8) {
+    const clean = String(query || '').trim();
+    const norm = normalizeText(clean);
+    if (!norm) return [];
+    const cacheKey = `deezer:search-artists:${norm}:${limit}`;
+    if (this.cache) {
+      const cached = this.cache.get(cacheKey);
+      if (cached !== undefined) return cached;
+    }
+
+    try {
+      const data = await this.fetchJson(
+        `/search/artist?q=${encodeURIComponent(clean)}&limit=${Math.min(limit * 2, 20)}`,
+        null,
+        0
+      );
+      const seen = new Set();
+      const results = [];
+      for (const a of data?.data || []) {
+        if (!a?.name) continue;
+        const aNorm = normalizeText(a.name);
+        if (!aNorm || seen.has(aNorm)) continue;
+        seen.add(aNorm);
+        results.push({
+          id: a.id || null,
+          name: a.name,
+          image: a.picture_medium || a.picture_big || a.picture || '',
+          fans: a.nb_fan || 0,
+        });
+        if (results.length >= limit) break;
+      }
+      if (this.cache) {
+        this.cache.set(cacheKey, results, 24 * 60 * 60 * 1000);
+      }
+      return results;
+    } catch {
+      return [];
+    }
+  }
+
   async searchAlbums(query, limit = 20) {
     const clean = String(query || '').trim();
     if (!clean) return [];

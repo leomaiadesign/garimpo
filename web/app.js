@@ -2,6 +2,7 @@ import { APP_NAME, APP_VERSION } from './version.js';
 import {
   DEFAULT_MAX_DAILY_APPEARANCES,
   WebDiskCache,
+  addWebProfileArtist,
   clearWebDailyImpressions,
   clearWebHistory,
   clearWebTokens,
@@ -12,20 +13,28 @@ import {
   loadWebConfig,
   loadWebDailyImpressions,
   loadWebHistory,
+  loadWebProfileArtists,
   markWebAlbum,
   recordWebDailyImpressions,
   removeWebAlbum,
+  removeWebProfileArtist,
   saveWebConfig,
 } from './storage.js';
 import { WebDeezerClient } from './deezer-web.js';
 import {
   WebSpotifyClient,
+  detectDevicePlatform,
   getWebRedirectUri,
   handleSpotifyCallbackIfPresent,
   openSpotifyUrl,
   startSpotifyLogin,
 } from './spotify-web.js';
-import { getWebAlbumLore, testGeminiApiKey } from './lore-web.js';
+import {
+  AI_PROVIDERS,
+  generateWebAiAlbumLore,
+  getWebAlbumLore,
+  testAiApiKey,
+} from './lore-web.js';
 import { isDeezerPreviewExpired, pickCuratedTopTracks } from '../src/deezer.js';
 import { normalizeText } from '../src/filters.js';
 import {
@@ -94,14 +103,19 @@ const state = {
   historyFilter: 'all', // 'all' | 'salvo' | 'perfil' | 'ouvido' | 'evitado' | 'ignorado'
   historyQuery: '',
 
-  // Artistas state
+  // Artistas & Perfil Musical state
   artistsLoading: false,
   artistsError: '',
   topArtists: [],
+  buildingProfile: loadWebProfileArtists().length === 0,
+  pickerQuery: '',
+  pickerLoading: false,
+  pickerResults: [],
 
   // Album Lore cache in-memory for quick card/modal updates
   loreByKey: new Map(),
   loreLoadingKeys: new Set(),
+  aiGeneratingKeys: new Set(),
   albumEnrichingKeys: new Set(),
 
   // Modals
@@ -109,6 +123,7 @@ const state = {
   rateModal: null, // { album, score }
   spotifyModalOpen: false,
   settingsOpen: false,
+  settingsFocusSection: '',
   settingsTestingAi: false,
   settingsAiMessage: '',
 
@@ -126,6 +141,31 @@ const state = {
 let audioEl = null;
 let toastTimer = null;
 let previewSeq = 0;
+let pickerDebounceTimer = null;
+
+function getActiveAiConfig(cfg = loadWebConfig()) {
+  const provider = cfg.aiProvider === 'groq' ? 'groq' : 'gemini';
+  const apiKey = provider === 'groq' ? cfg.groqApiKey || '' : cfg.geminiApiKey || '';
+  return {
+    provider,
+    apiKey: apiKey.trim(),
+    hasKey: Boolean(apiKey.trim()),
+    autoLore: Boolean(cfg.aiAutoLore),
+    providerMeta: AI_PROVIDERS[provider] || AI_PROVIDERS.gemini,
+  };
+}
+
+function handleSpotifyAllowlistError(err) {
+  if (!err?.isSpotifyAllowlist) return false;
+  clearWebTokens();
+  spotify.reload();
+  state.connected = false;
+  state.userProfile = null;
+  state.topArtists = [];
+  showToast(err.message);
+  render();
+  return true;
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -456,7 +496,9 @@ async function refreshUserProfile() {
 async function runDiscover({ force = false } = {}) {
   if (state.discoverLoading) return;
   const hasManual = Boolean(state.manualArtists.trim());
-  if (!hasManual && !spotify.isAuthenticated()) {
+  const savedProfile = loadWebProfileArtists();
+  const hasSpotify = spotify.isAuthenticated();
+  if (!hasManual && !hasSpotify && savedProfile.length === 0) {
     return;
   }
 
@@ -486,7 +528,7 @@ async function runDiscover({ force = false } = {}) {
       } else {
         sourceLabel = seeds.length === 1 ? `Foco em ${seeds[0].name}` : `Busca: ${seeds.map((s) => s.name).slice(0, 3).join(', ')}`;
       }
-    } else {
+    } else if (hasSpotify) {
       state.discoverStatus = `Lendo seus top artistas no Spotify (${RANGE_LABELS[state.range]})...`;
       render();
 
@@ -509,6 +551,18 @@ async function runDiscover({ force = false } = {}) {
       const extraRated = Math.max(0, seeds.length - Math.min(15, allTop.length));
       const ratedNote = extraRated > 0 ? ` · +${extraRated} do seu perfil` : '';
       sourceLabel = `${me.display_name || me.id} · ${RANGE_LABELS[state.range]}${ratedNote}`;
+    } else {
+      const baseSeeds = savedProfile.map((a, idx) => ({
+        name: a.name,
+        rank: idx + 1,
+        weight: 1 / Math.sqrt(idx + 1),
+      }));
+      seeds = mergeRatedSeeds(baseSeeds, boostedSeeds, 6);
+      allKnownTopNames = seeds.map((s) => s.name);
+      const extraRated = Math.max(0, seeds.length - baseSeeds.length);
+      sourceLabel = extraRated > 0
+        ? `Seu perfil musical · +${extraRated} das suas notas`
+        : 'Seu perfil musical';
     }
 
     const graph = await buildTasteGraph({
@@ -622,7 +676,9 @@ async function runDiscover({ force = false } = {}) {
       sections,
     };
   } catch (err) {
-    state.discoverError = err.message || 'Erro ao gerar recomendações.';
+    if (!handleSpotifyAllowlistError(err)) {
+      state.discoverError = err.message || 'Erro ao gerar recomendações.';
+    }
   } finally {
     state.discoverLoading = false;
     state.discoverStatus = '';
@@ -671,8 +727,22 @@ async function runHorizons() {
           const inferred = await inferUserGenresFromSeeds(allTop.slice(0, 10), deezer, 10);
           userGenres.push(...inferred);
         }
-      } catch {
+      } catch (err) {
+        if (err?.isSpotifyAllowlist) {
+          handleSpotifyAllowlistError(err);
+        }
         // Continue with open territory discovery even if Spotify lookup hiccups
+      }
+    } else {
+      const savedProfile = loadWebProfileArtists();
+      for (const a of savedProfile) knownArtistNames.add(normalizeText(a.name));
+      const seedSample = [...savedProfile, ...boostedSeeds].slice(0, 8);
+      if (!state.territoryId && seedSample.length > 0) {
+        state.horizonsStatus = 'Analisando seu perfil musical para escolher oposição de gêneros...';
+        const statusEl = document.getElementById('horizons-progress');
+        if (statusEl) statusEl.textContent = state.horizonsStatus;
+        const inferred = await inferUserGenresFromSeeds(seedSample, deezer, 8);
+        userGenres.push(...inferred);
       }
     }
 
@@ -741,7 +811,9 @@ async function loadTopArtistsTab() {
     state.topArtists = await spotify.getTopArtists({ range: state.range, limit: 24 });
     cache.flush();
   } catch (err) {
-    state.artistsError = err.message || 'Erro ao ler top artistas do Spotify.';
+    if (!handleSpotifyAllowlistError(err)) {
+      state.artistsError = err.message || 'Erro ao ler top artistas do Spotify.';
+    }
   } finally {
     state.artistsLoading = false;
     render();
@@ -841,10 +913,12 @@ async function openLoreModal(album) {
     state.loreLoadingKeys.add(enriched.albumKey);
     render();
     try {
-      const cfg = loadWebConfig();
+      const aiCfg = getActiveAiConfig();
       const lore = await getWebAlbumLore(enriched, {
         cache,
-        geminiApiKey: cfg.geminiApiKey || null,
+        aiProvider: aiCfg.provider,
+        aiApiKey: aiCfg.apiKey || null,
+        autoAi: aiCfg.autoLore,
       });
       if (lore) state.loreByKey.set(enriched.albumKey, lore);
     } finally {
@@ -1033,10 +1107,46 @@ function renderSkeletonGrid(count = 6) {
   `;
 }
 
+function renderArtistPickerResultsHtml() {
+  const q = state.pickerQuery.trim();
+  if (!q) return '';
+  if (state.pickerLoading) {
+    return `<div class="picker-empty">Buscando artistas...</div>`;
+  }
+  if (!state.pickerResults.length) {
+    return `<div class="picker-empty">Nenhum artista encontrado para "${escapeHtml(q)}". Você ainda pode buscar direto por gênero ou nome.</div>`;
+  }
+  const savedSet = new Set(loadWebProfileArtists().map((a) => normalizeText(a.name)));
+  return `
+    <div class="picker-results">
+      ${state.pickerResults.map((a) => {
+        const added = savedSet.has(normalizeText(a.name));
+        const initials = escapeHtml((a.name || '?').slice(0, 2).toUpperCase());
+        const avatar = a.image
+          ? `<img class="picker-avatar" src="${escapeHtml(a.image)}" alt="" loading="lazy" />`
+          : `<div class="picker-avatar-fallback">${initials}</div>`;
+        return `
+          <div class="picker-item">
+            ${avatar}
+            <div class="picker-meta">
+              <strong>${escapeHtml(a.name)}</strong>
+              ${a.fans ? `<span>${escapeHtml(formatFans(a.fans))}</span>` : ''}
+            </div>
+            ${added
+              ? `<button class="btn btn-saved btn-sm" type="button" data-action="remove-profile-artist" data-name="${escapeHtml(a.name)}">Adicionado ✓</button>`
+              : `<button class="btn btn-neutral btn-sm" type="button" data-action="add-profile-artist" data-id="${escapeHtml(a.id || '')}" data-name="${escapeHtml(a.name)}" data-image="${escapeHtml(a.image || '')}" data-fans="${escapeHtml(a.fans || 0)}">+ Adicionar</button>`}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
 function renderDiscoverTab() {
   const daily = loadWebDailyImpressions();
   const seenToday = Object.keys(daily.albums || {}).length;
   const histCount = Object.keys(loadWebHistory().items).length;
+  const savedProfile = loadWebProfileArtists();
 
   const modes = [
     { id: 'tudo', label: 'Tudo' },
@@ -1045,33 +1155,78 @@ function renderDiscoverTab() {
     { id: 'lado-b', label: 'Lado B' },
   ];
 
-  // Clean fullscreen landing when disconnected and no search/discovery has run yet
-  if (!state.connected && !state.discoverData && !state.discoverLoading && !state.discoverError) {
-    const quickSeeds = ['Milo J', 'Jazz', 'MPB', 'Beach House', 'Don Toliver'];
+  // Clean fullscreen Musical Profile onboarding when disconnected & building profile
+  if (!state.connected && state.buildingProfile && !state.discoverData && !state.discoverLoading && !state.discoverError) {
+    const starterArtists = [
+      'Radiohead',
+      'Milo J',
+      'Don Toliver',
+      'Beach House',
+      'Tim Bernardes',
+      'Bill Evans',
+      'Kendrick Lamar',
+      'Frank Ocean',
+    ];
+    const quickGenres = ['Jazz', 'MPB', 'Dream Pop', 'Cena Latina'];
+    const savedSet = new Set(savedProfile.map((a) => normalizeText(a.name)));
+
     return `
       <section class="landing-hero">
-        <span class="badge badge-ember" style="margin-bottom:16px;">Garimpo de álbuns</span>
-        <h1 class="landing-title">Pesquise um artista ou gênero para começar</h1>
+        <span class="badge badge-ember" style="margin-bottom:14px;">100% gratuito · sem criar conta</span>
+        <h1 class="landing-title">Monte seu perfil musical em segundos</h1>
         <p class="landing-subtitle">
-          Descubra álbuns inteiros a partir de uma busca rápida ou conecte seu Spotify para usar seu histórico.
+          Escolha artistas que você ama (ou busque um gênero) para receber álbuns inteiros sob medida sempre que voltar.
         </p>
 
-        <form class="landing-form" id="manual-discover-form">
-          <input
-            class="input landing-input"
-            id="manual-artists-input"
-            type="text"
-            placeholder="Ex: Milo J, Jazz, MPB, Radiohead, Dream Pop..."
-            value="${escapeHtml(state.manualArtists)}"
-          />
-          <div class="landing-actions">
-            <button class="btn btn-primary btn-lg" type="submit">Garimpar pela busca</button>
-            <button class="btn btn-ghost btn-lg" type="button" data-action="connect-spotify">Conectar Spotify</button>
-          </div>
-        </form>
+        <div class="profile-builder">
+          <form class="picker-form" id="artist-picker-form">
+            <input
+              class="input landing-input"
+              id="artist-picker-input"
+              type="search"
+              placeholder="Buscar artista para adicionar ao perfil (ex: Radiohead, Milo J, Don Toliver)..."
+              value="${escapeHtml(state.pickerQuery)}"
+              autocomplete="off"
+            />
+          </form>
+
+          <div id="artist-picker-results">${renderArtistPickerResultsHtml()}</div>
+
+          ${savedProfile.length > 0 ? `
+            <div class="selected-artists">
+              ${savedProfile.map((a) => `
+                <button class="artist-chip" type="button" data-action="remove-profile-artist" data-name="${escapeHtml(a.name)}" title="Remover ${escapeHtml(a.name)}">
+                  ${a.image ? `<img src="${escapeHtml(a.image)}" alt="" />` : ''}
+                  <span>${escapeHtml(a.name)}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          ${savedProfile.length < 5 ? `
+            <div class="starter-row">
+              <span class="starter-label">Sugestões para começar:</span>
+              <div class="selected-artists">
+                ${starterArtists.map((name) => {
+                  const active = savedSet.has(normalizeText(name));
+                  return `<button class="seg-btn ${active ? 'is-active' : ''}" type="button" data-action="add-starter-artist" data-artist="${escapeHtml(name)}">${active ? '✓ ' : '+ '}${escapeHtml(name)}</button>`;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="landing-actions" style="margin-top:18px;">
+          <button class="btn btn-primary btn-lg" type="button" data-action="start-profile-discover">
+            ${savedProfile.length > 0 ? `Salvar perfil (${savedProfile.length}) e garimpar` : 'Salvar perfil e garimpar'}
+          </button>
+          <button class="btn btn-ghost btn-lg" type="button" data-action="connect-spotify">Conectar Spotify</button>
+        </div>
 
         <div class="landing-chips">
-          ${quickSeeds.map((seed) => `
+          <span style="font-size:12px;color:var(--color-fog);align-self:center;">Ou explorar por gênero:</span>
+          ${quickGenres.map((seed) => `
             <button class="seg-btn" type="button" data-action="quick-seed" data-seed="${escapeHtml(seed)}">${escapeHtml(seed)}</button>
           `).join('')}
         </div>
@@ -1079,7 +1234,7 @@ function renderDiscoverTab() {
     `;
   }
 
-  const manualRefineStrip = !state.connected
+  const manualRefineStrip = !state.connected && (state.manualArtists.trim() || savedProfile.length === 0)
     ? `
       <div class="toolbar">
         <form class="manual-bar" id="manual-discover-form" style="flex:1 1 380px;">
@@ -1087,6 +1242,9 @@ function renderDiscoverTab() {
           <button class="btn btn-primary" type="submit">Garimpar</button>
         </form>
         <div class="toolbar-right">
+          ${savedProfile.length > 0
+            ? `<button class="btn btn-neutral" type="button" data-action="use-saved-profile">Voltar ao meu perfil (${savedProfile.length})</button>`
+            : `<button class="btn btn-neutral" type="button" data-action="set-tab" data-tab="artistas">Montar perfil</button>`}
           <button class="btn btn-ghost" type="button" data-action="connect-spotify">Conectar Spotify</button>
         </div>
       </div>
@@ -1154,6 +1312,9 @@ function renderDiscoverTab() {
         </p>
       </div>
       <div class="view-meta-strip">
+        ${!state.connected && savedProfile.length > 0 ? `
+          <button class="btn btn-neutral btn-sm" type="button" data-action="set-tab" data-tab="artistas">Editar perfil (${savedProfile.length})</button>
+        ` : ''}
         <span class="badge badge-outline">${histCount} no histórico</span>
         <span class="badge badge-subtle">${seenToday} vistos hoje</span>
       </div>
@@ -1431,16 +1592,73 @@ function renderHistoricoTab() {
 
 function renderArtistasTab() {
   const feedback = extractProfileFeedback(loadWebHistory().items);
+  const savedProfile = loadWebProfileArtists();
+
+  const savedProfileSection = `
+    <section class="section-block">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Seu Perfil Musical</h2>
+          <p class="section-sub">Salvo localmente no seu navegador — funciona para todos sem limite de contas</p>
+        </div>
+        ${savedProfile.length > 0 ? `
+          <button class="btn btn-primary btn-sm" data-action="use-saved-profile">Garimpar com este perfil</button>
+        ` : ''}
+      </div>
+
+      <div class="toolbar" style="flex-direction:column;align-items:stretch;gap:12px;">
+        <form class="picker-form" id="artist-picker-form" style="width:100%;">
+          <input
+            class="input"
+            id="artist-picker-input"
+            type="search"
+            style="width:100%;"
+            placeholder="Adicionar artista ao perfil (ex: Radiohead, Milo J, Don Toliver)..."
+            value="${escapeHtml(state.pickerQuery)}"
+            autocomplete="off"
+          />
+        </form>
+        <div id="artist-picker-results">${renderArtistPickerResultsHtml()}</div>
+      </div>
+
+      ${savedProfile.length === 0 ? `
+        <div class="empty-card">
+          <h3>Nenhum artista salvo no perfil ainda</h3>
+          <p>Adicione seus artistas favoritos acima para receber recomendações personalizadas sempre que abrir o site.</p>
+        </div>
+      ` : `
+        <div class="artist-grid">
+          ${savedProfile.map((a) => {
+            const initials = escapeHtml((a.name || '?').slice(0, 2).toUpperCase());
+            const avatar = a.image
+              ? `<img class="artist-avatar" src="${escapeHtml(a.image)}" alt="${escapeHtml(a.name)}" loading="lazy" />`
+              : `<div class="artist-avatar-placeholder">${initials}</div>`;
+            return `
+              <div class="artist-card">
+                ${avatar}
+                <div class="artist-meta">
+                  <p class="artist-name">${escapeHtml(a.name)}</p>
+                  <p class="artist-sub">${a.fans ? escapeHtml(formatFans(a.fans)) : 'No seu perfil'}</p>
+                </div>
+                <button class="btn btn-neutral btn-sm" data-action="discover-artist" data-artist="${escapeHtml(a.name)}">Garimpar</button>
+                <button class="btn btn-ghost btn-icon" title="Remover do perfil" data-action="remove-profile-artist" data-name="${escapeHtml(a.name)}">×</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    </section>
+  `;
 
   let spotifySection = '';
   if (!state.connected) {
     spotifySection = `
-      <div class="connect-banner">
+      <div class="toolbar" style="margin-bottom:0;">
         <div>
-          <h2>Conecte sua conta do Spotify</h2>
-          <p>Veja seus artistas mais ouvidos e garimpe recomendações focadas em qualquer um deles com 1 clique.</p>
+          <strong style="font-size:15px;color:var(--color-obsidian);">Spotify (opcional)</strong>
+          <p style="margin:3px 0 0;font-size:13px;color:var(--color-steel);">Puxa seus top artistas automaticamente para contas autorizadas no app (limite gratuito do Spotify: 5 usuários).</p>
         </div>
-        <button class="btn btn-primary" data-action="connect-spotify">Conectar Spotify</button>
+        <button class="btn btn-neutral" data-action="connect-spotify">Conectar Spotify</button>
       </div>
     `;
   } else if (state.artistsLoading) {
@@ -1522,6 +1740,7 @@ function renderArtistasTab() {
       ` : ''}
     </div>
 
+    ${savedProfileSection}
     ${ratedSection}
     ${spotifySection}
   `;
@@ -1534,7 +1753,9 @@ function renderLoreModal() {
   const lore = state.loreByKey.get(album.albumKey);
   const isLoading = state.loreLoadingKeys.has(album.albumKey);
   const isEnriching = state.albumEnrichingKeys.has(album.albumKey);
-  const isAi = lore?.source === 'Gemini IA';
+  const isAiGenerating = state.aiGeneratingKeys.has(album.albumKey);
+  const isAi = lore?.source === 'Gemini IA' || lore?.source === 'Groq IA';
+  const aiCfg = getActiveAiConfig();
   const topPreviews = album.curatedTracks?.length
     ? album.curatedTracks.slice(0, 3)
     : pickCuratedTopTracks(album.tracks || [], 3);
@@ -1581,6 +1802,16 @@ function renderLoreModal() {
             ${lore?.source ? `<span class="badge ${isAi ? 'badge-ember' : 'badge-outline'}">${escapeHtml(lore.source)}</span>` : ''}
           </div>
           ${loreContent}
+          ${!isLoading && !isAi ? `
+            <div class="lore-ai-bar">
+              <span>${lore?.lang === 'en'
+                ? 'Resumo da Wikipedia em inglês · gere uma análise em português com IA gratuita.'
+                : 'Resumo automático da Wikipedia/catálogo · quer aprofundar no significado do disco?'}</span>
+              ${aiCfg.hasKey
+                ? `<button class="btn btn-neutral btn-sm" data-action="generate-ai-lore" data-key="${escapeHtml(album.albumKey)}" ${isAiGenerating ? 'disabled' : ''}>${isAiGenerating ? 'Gerando com IA...' : `Resumir com ${aiCfg.providerMeta.shortName}`}</button>`
+                : `<button class="btn btn-neutral btn-sm" data-action="open-ai-setup">Ativar resumo com IA (grátis)</button>`}
+            </div>
+          ` : ''}
         </div>
 
         ${album.featuredArtists?.length ? `
@@ -1712,55 +1943,6 @@ function renderRateModal() {
   `;
 }
 
-function renderSpotifyConnectModal() {
-  if (!state.spotifyModalOpen) return '';
-  const cfg = loadWebConfig();
-  const redirectUri = getWebRedirectUri();
-
-  return `
-    <div class="modal-backdrop" data-action="close-backdrop">
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Conectar ao Spotify">
-        <div class="modal-head">
-          <div>
-            <span class="badge badge-ember" style="margin-bottom:8px;">Configuração única (1 min)</span>
-            <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Conectar ao Spotify</h2>
-            <p style="margin:6px 0 0;font-size:14px;color:var(--color-steel);">
-              O Spotify exige liberar a URL deste site nas Redirect URIs do seu app no Developer Dashboard antes de autorizar o login.
-            </p>
-          </div>
-          <button class="modal-close" data-action="close-spotify-modal" aria-label="Fechar">×</button>
-        </div>
-
-        <div class="settings-group">
-          <h3>1. Cadastre esta Redirect URI no Spotify</h3>
-          <p>Copie o endereço abaixo (com a <code>/</code> no final), cole em <strong>Settings → Redirect URIs</strong>, clique em <strong>Add</strong> e depois role até o fim da página para clicar no botão verde <strong>Save</strong>:</p>
-          <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <button class="btn btn-neutral btn-sm" data-action="copy-redirect">Copiar URI</button>
-            <a class="btn btn-ghost btn-sm" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Abrir Spotify Dashboard ↗</a>
-          </div>
-        </div>
-
-        <div class="settings-group">
-          <h3>2. Confirme seu Client ID</h3>
-          <p>Já preenchemos o seu Client ID padrão abaixo. Se quiser usar outro app do Spotify, basta colar aqui:</p>
-          <div class="field-row" style="margin-bottom:0;">
-            <input class="input" id="connect-client-id" type="text" value="${escapeHtml(cfg.clientId || '')}" placeholder="Spotify Client ID" />
-          </div>
-        </div>
-
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
-          <span style="font-size:12px;color:var(--color-fog);">Depois da primeira conexão, o botão conecta direto em 1 clique.</span>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <button class="btn btn-ghost" data-action="close-spotify-modal">Cancelar</button>
-            <button class="btn btn-primary" data-action="confirm-connect-spotify">Já adicionei, continuar no Spotify →</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
 function renderSettingsModal() {
   if (!state.settingsOpen) return '';
   const cfg = loadWebConfig();
@@ -1768,6 +1950,10 @@ function renderSettingsModal() {
   const aiUsage = loadWebAiUsage();
   const avg = aiUsage.calls > 0 ? Math.round(aiUsage.totalTokens / aiUsage.calls) : 0;
   const daily = loadWebDailyImpressions();
+  const device = detectDevicePlatform();
+  const activeProvider = cfg.aiProvider === 'groq' ? 'groq' : 'gemini';
+  const activeMeta = AI_PROVIDERS[activeProvider] || AI_PROVIDERS.gemini;
+  const currentKey = activeProvider === 'groq' ? (cfg.groqApiKey || '') : (cfg.geminiApiKey || '');
 
   return `
     <div class="modal-backdrop" data-action="close-backdrop">
@@ -1775,50 +1961,88 @@ function renderSettingsModal() {
         <div class="modal-head">
           <div>
             <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Configurações & Dados</h2>
-            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">Tudo fica salvo localmente no seu navegador (localStorage).</p>
+            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">100% gratuito — suas preferências e histórico ficam salvos só neste navegador.</p>
           </div>
           <button class="modal-close" data-action="close-settings" aria-label="Fechar">×</button>
         </div>
 
-        <div class="settings-group">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-            <h3 style="margin:0;">Spotify OAuth (PKCE)</h3>
-            ${state.connected
-              ? `<span class="badge badge-filled">Conectado${state.userProfile?.display_name ? `: ${escapeHtml(state.userProfile.display_name)}` : ''}</span>`
-              : '<span class="badge badge-outline">Desconectado</span>'}
+        <div class="settings-group" id="settings-ai-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <h3 style="margin:0;">Lore com IA gratuita (opcional)</h3>
+            <span class="badge ${currentKey ? 'badge-ember' : 'badge-outline'}">${currentKey ? `${activeMeta.shortName} ativo` : 'Grátis · sem servidor'}</span>
           </div>
-          <p>Para evitar o erro <code>redirect_uri: Not matching configuration</code>, faça este passo único no seu app do Spotify Developer Dashboard:</p>
-          <ol class="setup-steps">
-            <li>Abra o <strong>Spotify Developer Dashboard</strong> e entre no seu app (ou clique em <strong>Create app</strong>).</li>
-            <li>Clique em <strong>Settings</strong> (ou <strong>Edit</strong>) e role até <strong>Redirect URIs</strong>.</li>
-            <li>Cole exatamente o endereço abaixo (com a <code>/</code> no final), clique em <strong>Add</strong> e depois role até o fim da página para clicar no botão verde <strong>Save</strong>.</li>
-            <li>Volte aqui, confirme seu Client ID e clique em <strong>Conectar Spotify</strong>.</li>
-          </ol>
-          <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
-          <div class="field-row">
-            <input class="input" id="settings-client-id" type="text" value="${escapeHtml(cfg.clientId || '')}" placeholder="Spotify Client ID" />
-            <button class="btn btn-neutral" data-action="copy-redirect">Copiar URI</button>
-            <a class="btn btn-ghost" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Dashboard ↗</a>
-            ${state.connected
-              ? `<button class="btn btn-ghost" data-action="disconnect-spotify">Desconectar</button>`
-              : `<button class="btn btn-primary" data-action="save-connect-spotify">Conectar Spotify</button>`}
-          </div>
-          <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;">
-            <input type="checkbox" id="settings-prefer-app" ${cfg.preferSpotifyApp ? 'checked' : ''} />
-            Abrir links direto no app do Spotify no Mac (spotify:)
-          </label>
-        </div>
 
-        <div class="settings-group">
-          <h3>Lore com Gemini IA (opcional)</h3>
-          <p>Sua chave fica apenas no navegador e nunca é enviada ao GitHub. Consumo acumulado: <strong>${aiUsage.calls} discos · ${aiUsage.totalTokens.toLocaleString('pt-BR')} tokens</strong>${avg ? ` (~${avg}/disco)` : ''}.</p>
+          <div class="segmented" style="margin-bottom:12px;">
+            ${Object.values(AI_PROVIDERS).map((p) => `
+              <button class="seg-btn ${activeProvider === p.id ? 'is-active' : ''}" type="button" data-action="set-ai-provider" data-provider="${p.id}">
+                ${escapeHtml(p.name)} · ${escapeHtml(p.badge)}
+              </button>
+            `).join('')}
+          </div>
+
+          <ol class="setup-steps">
+            <li>Abra o <a href="${escapeHtml(activeMeta.keyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--color-obsidian);font-weight:600;">${escapeHtml(activeMeta.keyLabel)} ↗</a> (login com sua conta Google/GitHub).</li>
+            <li>Clique em <strong>Create API Key</strong> (plano gratuito) e copie a chave gerada.</li>
+            <li>Cole abaixo e clique em <strong>Testar & Salvar</strong> — sua chave nunca sai do seu navegador.</li>
+          </ol>
+
           <div class="field-row">
-            <input class="input" id="settings-gemini-key" type="password" value="${escapeHtml(cfg.geminiApiKey || '')}" placeholder="Cole sua GEMINI_API_KEY (opcional)" />
-            <button class="btn btn-neutral" data-action="test-gemini" ${state.settingsTestingAi ? 'disabled' : ''}>
+            <input class="input" id="settings-ai-key" type="password" value="${escapeHtml(currentKey)}" placeholder="${escapeHtml(activeMeta.placeholder)}" />
+            <a class="btn btn-ghost" href="${escapeHtml(activeMeta.keyUrl)}" target="_blank" rel="noopener noreferrer">Criar chave grátis ↗</a>
+            <button class="btn btn-primary" data-action="test-ai-key" ${state.settingsTestingAi ? 'disabled' : ''}>
               ${state.settingsTestingAi ? 'Testando...' : 'Testar & Salvar'}
             </button>
           </div>
+
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;margin-top:4px;">
+            <input type="checkbox" id="settings-ai-auto" ${cfg.aiAutoLore ? 'checked' : ''} />
+            Gerar resumo com IA automaticamente ao abrir a ficha (desmarcado = só ao clicar no botão)
+          </label>
+          <p style="margin:8px 0 0;font-size:12px;color:var(--color-fog);">Consumo acumulado: <strong>${aiUsage.calls} discos · ${aiUsage.totalTokens.toLocaleString('pt-BR')} tokens</strong>${avg ? ` (~${avg}/disco)` : ''}.</p>
           ${state.settingsAiMessage ? `<p style="margin:6px 0 0;font-size:12px;color:var(--color-obsidian);">${escapeHtml(state.settingsAiMessage)}</p>` : ''}
+        </div>
+
+        <div class="settings-group">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <h3 style="margin:0;">Spotify & Dispositivo</h3>
+            ${state.connected
+              ? `<span class="badge badge-filled">Conectado${state.userProfile?.display_name ? `: ${escapeHtml(state.userProfile.display_name)}` : ''}</span>`
+              : '<span class="badge badge-outline">Opcional · Dispositivo: ' + escapeHtml(device.label) + '</span>'}
+          </div>
+          <p>O app funciona 100% sem Spotify usando o <strong>Perfil Musical</strong>. Por regra do Spotify, apps gratuitos aceitam até 5 contas autorizadas no modo pessoal.</p>
+
+          <div class="field-row">
+            ${state.connected
+              ? `<button class="btn btn-ghost" data-action="disconnect-spotify">Desconectar Spotify</button>`
+              : `<button class="btn btn-primary" data-action="connect-spotify">Conectar Spotify</button>`}
+          </div>
+
+          ${device.isMobile ? `
+            <p style="margin:6px 0 0;font-size:12px;color:var(--color-fog);">No <strong>${escapeHtml(device.label)}</strong>, os links abrem via <code>open.spotify.com</code> e redirecionam direto para o app do Spotify se instalado.</p>
+          ` : `
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;margin-top:4px;">
+              <input type="checkbox" id="settings-prefer-app" ${cfg.preferSpotifyApp ? 'checked' : ''} />
+              Abrir links direto no app do Spotify (${escapeHtml(device.label)}) via protocolo <code>spotify:</code>
+            </label>
+          `}
+
+          <details class="advanced-box">
+            <summary>Avançado: usar seu próprio app do Spotify (Client ID / Redirect URI)</summary>
+            <div style="margin-top:12px;">
+              <ol class="setup-steps">
+                <li>Abra o <strong>Spotify Developer Dashboard</strong> e crie um app ou abra o existente.</li>
+                <li>Em <strong>Settings → Redirect URIs</strong>, cole a URI abaixo (com <code>/</code> no final), clique em <strong>Add</strong> e depois em <strong>Save</strong> lá embaixo.</li>
+                <li>Para liberar amigos no seu app, adicione o nome e e-mail deles em <strong>User Management</strong> (até 5 contas).</li>
+              </ol>
+              <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
+              <div class="field-row" style="margin-bottom:0;">
+                <input class="input" id="settings-client-id" type="text" value="${escapeHtml(cfg.clientId || '')}" placeholder="Spotify Client ID" />
+                <button class="btn btn-neutral" data-action="copy-redirect">Copiar URI</button>
+                <a class="btn btn-ghost" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Dashboard ↗</a>
+                <button class="btn btn-primary" data-action="save-connect-spotify">Salvar & Conectar</button>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="settings-group" style="margin-bottom:0;">
@@ -1910,7 +2134,6 @@ function render() {
 
     ${renderLoreModal()}
     ${renderRateModal()}
-    ${renderSpotifyConnectModal()}
     ${renderSettingsModal()}
 
     ${state.toast ? `
@@ -1926,6 +2149,65 @@ function render() {
 }
 
 function bindDomEvents() {
+  const pickerForm = document.getElementById('artist-picker-form');
+  if (pickerForm) {
+    pickerForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (state.tab === 'descobrir') {
+        const savedProfile = loadWebProfileArtists();
+        const rawText = (document.getElementById('artist-picker-input')?.value || state.pickerQuery || '').trim();
+        if (savedProfile.length === 0 && rawText) {
+          state.manualArtists = rawText;
+          state.buildingProfile = false;
+          runDiscover({ force: true });
+        } else if (savedProfile.length > 0 && !rawText) {
+          state.buildingProfile = false;
+          state.manualArtists = '';
+          runDiscover({ force: true });
+        }
+      }
+    });
+  }
+
+  const pickerInput = document.getElementById('artist-picker-input');
+  if (pickerInput) {
+    pickerInput.addEventListener('input', (e) => {
+      const val = e.target.value;
+      state.pickerQuery = val;
+      if (pickerDebounceTimer) window.clearTimeout(pickerDebounceTimer);
+
+      const resultsEl = document.getElementById('artist-picker-results');
+      if (!val.trim()) {
+        state.pickerLoading = false;
+        state.pickerResults = [];
+        if (resultsEl) resultsEl.innerHTML = '';
+        return;
+      }
+
+      state.pickerLoading = true;
+      if (resultsEl) resultsEl.innerHTML = renderArtistPickerResultsHtml();
+
+      pickerDebounceTimer = window.setTimeout(async () => {
+        const querySnap = val.trim();
+        const found = await deezer.searchArtists(querySnap, 6);
+        cache.flush();
+        if (state.pickerQuery.trim() !== querySnap) return;
+        state.pickerLoading = false;
+        state.pickerResults = found;
+        const container = document.getElementById('artist-picker-results');
+        if (container) container.innerHTML = renderArtistPickerResultsHtml();
+      }, 240);
+    });
+  }
+
+  const aiAutoEl = document.getElementById('settings-ai-auto');
+  if (aiAutoEl) {
+    aiAutoEl.addEventListener('change', (e) => {
+      saveWebConfig({ aiAutoLore: Boolean(e.target.checked) });
+      showToast('Preferência de IA salva.');
+    });
+  }
+
   const manualForm = document.getElementById('manual-discover-form');
   if (manualForm) {
     manualForm.addEventListener('submit', (e) => {
@@ -2068,13 +2350,74 @@ document.addEventListener('click', async (e) => {
     const nextTab = target.dataset.tab;
     state.tab = nextTab;
     render();
-    if (nextTab === 'descobrir' && !state.discoverData && !state.discoverLoading && state.connected) {
+    if (nextTab === 'descobrir' && !state.discoverData && !state.discoverLoading && (state.connected || loadWebProfileArtists().length > 0)) {
       runDiscover();
     } else if (nextTab === 'horizontes' && !state.horizonsData && !state.horizonsLoading) {
       runHorizons();
     } else if (nextTab === 'artistas' && state.connected && state.topArtists.length === 0 && !state.artistsLoading) {
       loadTopArtistsTab();
     }
+    return;
+  }
+
+  if (action === 'add-profile-artist') {
+    addWebProfileArtist({
+      id: target.dataset.id ? Number(target.dataset.id) : null,
+      name: target.dataset.name || '',
+      image: target.dataset.image || '',
+      fans: Number(target.dataset.fans || 0),
+    });
+    state.pickerQuery = '';
+    state.pickerResults = [];
+    showToast(`Adicionado ao perfil: ${target.dataset.name}`);
+    render();
+    return;
+  }
+
+  if (action === 'add-starter-artist') {
+    const artistName = target.dataset.artist || '';
+    const existing = loadWebProfileArtists().find((a) => normalizeText(a.name) === normalizeText(artistName));
+    if (existing) {
+      removeWebProfileArtist(artistName);
+    } else {
+      addWebProfileArtist({ name: artistName });
+    }
+    render();
+    return;
+  }
+
+  if (action === 'remove-profile-artist') {
+    const name = target.dataset.name || '';
+    removeWebProfileArtist(name);
+    showToast(`Removido do perfil: ${name}`);
+    render();
+    return;
+  }
+
+  if (action === 'start-profile-discover') {
+    const saved = loadWebProfileArtists();
+    const rawText = (document.getElementById('artist-picker-input')?.value || state.pickerQuery || '').trim();
+    if (saved.length === 0) {
+      if (!rawText) {
+        showToast('Adicione pelo menos 1 artista ou digite um gênero para começar.');
+        return;
+      }
+      state.manualArtists = rawText;
+    } else {
+      state.manualArtists = '';
+    }
+    state.buildingProfile = false;
+    state.pickerQuery = '';
+    state.pickerResults = [];
+    runDiscover({ force: true });
+    return;
+  }
+
+  if (action === 'use-saved-profile') {
+    state.manualArtists = '';
+    state.buildingProfile = false;
+    state.tab = 'descobrir';
+    runDiscover({ force: true });
     return;
   }
 
@@ -2108,6 +2451,7 @@ document.addEventListener('click', async (e) => {
 
   if (action === 'discover-artist') {
     state.manualArtists = target.dataset.artist || '';
+    state.buildingProfile = false;
     state.tab = 'descobrir';
     runDiscover({ force: true });
     return;
@@ -2115,6 +2459,7 @@ document.addEventListener('click', async (e) => {
 
   if (action === 'quick-seed') {
     state.manualArtists = target.dataset.seed || '';
+    state.buildingProfile = false;
     state.tab = 'descobrir';
     runDiscover({ force: true });
     return;
@@ -2246,27 +2591,62 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'connect-spotify') {
-    const cfg = loadWebConfig();
-    if (!cfg.spotifyConnectedOnce) {
-      state.spotifyModalOpen = true;
+  if (action === 'generate-ai-lore') {
+    const album = findAlbumByKey(target.dataset.key);
+    const aiCfg = getActiveAiConfig();
+    if (!album || !aiCfg.hasKey) {
+      state.settingsFocusSection = 'ai';
+      state.settingsOpen = true;
       render();
       return;
     }
+    state.aiGeneratingKeys.add(album.albumKey);
+    render();
     try {
-      await startSpotifyLogin(cfg.clientId);
-    } catch (err) {
-      showToast(err.message || 'Erro ao iniciar login no Spotify.');
-      state.spotifyModalOpen = true;
+      const { lore, error } = await generateWebAiAlbumLore(album, {
+        cache,
+        provider: aiCfg.provider,
+        apiKey: aiCfg.apiKey,
+      });
+      if (lore) {
+        state.loreByKey.set(album.albumKey, lore);
+      } else {
+        showToast(`Não foi possível gerar com IA (${error || 'tente novamente'}).`);
+      }
+    } finally {
+      state.aiGeneratingKeys.delete(album.albumKey);
       render();
     }
     return;
   }
 
-  if (action === 'confirm-connect-spotify' || action === 'save-connect-spotify') {
-    const connectInput = document.getElementById('connect-client-id');
+  if (action === 'open-ai-setup') {
+    stopAudioPreview();
+    state.loreModalAlbum = null;
+    state.settingsAiMessage = '';
+    state.settingsFocusSection = 'ai';
+    state.settingsOpen = true;
+    render();
+    const el = document.getElementById('settings-ai-section');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+
+  if (action === 'connect-spotify') {
+    const cfg = loadWebConfig();
+    try {
+      await startSpotifyLogin(cfg.clientId);
+    } catch (err) {
+      showToast(err.message || 'Erro ao iniciar login no Spotify.');
+      state.settingsOpen = true;
+      render();
+    }
+    return;
+  }
+
+  if (action === 'save-connect-spotify') {
     const settingsInput = document.getElementById('settings-client-id');
-    const clientId = (connectInput?.value || settingsInput?.value || loadWebConfig().clientId || '').trim();
+    const clientId = (settingsInput?.value || loadWebConfig().clientId || '').trim();
     if (clientId) saveWebConfig({ clientId });
     try {
       await startSpotifyLogin(clientId);
@@ -2299,11 +2679,22 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'test-gemini') {
-    const input = document.getElementById('settings-gemini-key');
+  if (action === 'set-ai-provider') {
+    const provider = target.dataset.provider === 'groq' ? 'groq' : 'gemini';
+    saveWebConfig({ aiProvider: provider });
+    state.settingsAiMessage = '';
+    render();
+    return;
+  }
+
+  if (action === 'test-ai-key') {
+    const cfg = loadWebConfig();
+    const provider = cfg.aiProvider === 'groq' ? 'groq' : 'gemini';
+    const keyField = provider === 'groq' ? 'groqApiKey' : 'geminiApiKey';
+    const input = document.getElementById('settings-ai-key');
     const key = (input?.value || '').trim();
     if (!key) {
-      saveWebConfig({ geminiApiKey: '' });
+      saveWebConfig({ [keyField]: '' });
       state.loreByKey.clear();
       state.settingsAiMessage = 'Chave removida. Usando Wikipedia + Catálogo.';
       render();
@@ -2312,14 +2703,14 @@ document.addEventListener('click', async (e) => {
     state.settingsTestingAi = true;
     state.settingsAiMessage = '';
     render();
-    const res = await testGeminiApiKey(key);
+    const res = await testAiApiKey(provider, key);
     state.settingsTestingAi = false;
     if (res.ok) {
-      saveWebConfig({ geminiApiKey: key });
+      saveWebConfig({ [keyField]: key, aiProvider: provider });
       state.loreByKey.clear();
       state.settingsAiMessage = `Chave validada e salva (${res.model})!`;
     } else {
-      saveWebConfig({ geminiApiKey: key });
+      saveWebConfig({ [keyField]: key, aiProvider: provider });
       state.settingsAiMessage = `Chave salva, mas o teste retornou: ${res.error}`;
     }
     render();
@@ -2426,7 +2817,7 @@ async function bootstrap() {
     }
   }
 
-  if (state.connected) {
+  if (state.connected || loadWebProfileArtists().length > 0) {
     runDiscover();
   }
 }

@@ -515,6 +515,132 @@ img {
   margin-top: 22px;
 }
 
+/* Musical Profile Builder */
+.profile-builder {
+  width: 100%;
+  max-width: 660px;
+  background: var(--color-snow);
+  border: 1px solid var(--color-cloud);
+  border-radius: var(--radius-card);
+  padding: 20px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.picker-form {
+  width: 100%;
+}
+
+.picker-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.picker-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 16px;
+  background: var(--color-subtle);
+  border: 1px solid var(--color-cloud);
+}
+
+.picker-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1px solid var(--color-cloud);
+  flex-shrink: 0;
+}
+
+.picker-avatar-fallback {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--color-slate);
+  color: var(--color-snow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.picker-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.picker-meta strong {
+  font-size: 14px;
+  color: var(--color-obsidian);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.picker-meta span {
+  font-size: 12px;
+  color: var(--color-fog);
+}
+
+.picker-empty {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--color-subtle);
+  border: 1px solid var(--color-cloud);
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.selected-artists {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.artist-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-obsidian);
+  background: var(--color-obsidian);
+  color: var(--color-snow);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.artist-chip img {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  object-fit: cover;
+}
+
+.starter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.starter-label {
+  font-size: 12px;
+  color: var(--color-fog);
+}
+
 .horizontes-toolbar {
   flex-direction: column;
   align-items: stretch;
@@ -1074,6 +1200,41 @@ img {
   font-size: 15px;
   line-height: 1.6;
   color: var(--color-graphite);
+}
+
+.lore-ai-bar {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-cloud);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lore-ai-bar span {
+  font-size: 12px;
+  color: var(--color-fog);
+  flex: 1 1 220px;
+}
+
+.advanced-box {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-cloud);
+}
+
+.advanced-box summary {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-steel);
+  cursor: pointer;
+  user-select: none;
+}
+
+.advanced-box summary:hover {
+  color: var(--color-obsidian);
 }
 
 .tracks-list {

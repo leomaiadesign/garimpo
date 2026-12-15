@@ -9,6 +9,7 @@ const KEYS = {
   config: 'garimpo:v1:config',
   tokens: 'garimpo:v1:tokens',
   history: 'garimpo:v1:history',
+  profileArtists: 'garimpo:v1:profile-artists',
   aiUsage: 'garimpo:v1:ai-usage',
   impressions: 'garimpo:v1:impressions',
   cache: 'garimpo:v1:cache',
@@ -51,8 +52,11 @@ export function ensureSeeded() {
     if (!window.localStorage.getItem(KEYS.config)) {
       writeStorage(KEYS.config, {
         clientId: DEFAULT_SPOTIFY_CLIENT_ID,
+        aiProvider: 'gemini',
         geminiApiKey: '',
-        preferSpotifyApp: true,
+        groqApiKey: '',
+        aiAutoLore: false,
+        preferSpotifyApp: false,
         spotifyConnectedOnce: false,
       });
     }
@@ -69,8 +73,11 @@ export function loadWebConfig() {
   const saved = readStorage(KEYS.config, {});
   return {
     clientId: DEFAULT_SPOTIFY_CLIENT_ID,
+    aiProvider: 'gemini',
     geminiApiKey: '',
-    preferSpotifyApp: true,
+    groqApiKey: '',
+    aiAutoLore: false,
+    preferSpotifyApp: false,
     spotifyConnectedOnce: false,
     ...saved,
   };
@@ -133,6 +140,65 @@ export function removeWebAlbum(key) {
 
 export function clearWebHistory() {
   saveWebHistory({ items: {} });
+}
+
+// --- Saved Musical Profile Artists (account-free, multi-user friendly) ---
+
+function normArtistKey(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function loadWebProfileArtists() {
+  const raw = readStorage(KEYS.profileArtists, []);
+  return Array.isArray(raw) ? raw.filter((a) => a && a.name) : [];
+}
+
+export function saveWebProfileArtists(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((a) => a && a.name)
+    .slice(0, 15);
+  writeStorage(KEYS.profileArtists, clean);
+  return clean;
+}
+
+export function addWebProfileArtist(artist) {
+  if (!artist?.name) return loadWebProfileArtists();
+  const current = loadWebProfileArtists();
+  const targetNorm = normArtistKey(artist.name);
+  if (!targetNorm) return current;
+  if (current.some((a) => normArtistKey(a.name) === targetNorm)) {
+    return current;
+  }
+  const next = [
+    ...current,
+    {
+      id: artist.id || null,
+      name: String(artist.name).trim(),
+      image: artist.image || '',
+      fans: Number(artist.fans || 0),
+    },
+  ];
+  return saveWebProfileArtists(next);
+}
+
+export function removeWebProfileArtist(nameOrId) {
+  const targetStr = String(nameOrId || '');
+  const targetNorm = normArtistKey(targetStr);
+  const current = loadWebProfileArtists();
+  const next = current.filter(
+    (a) => String(a.id || '') !== targetStr && normArtistKey(a.name) !== targetNorm
+  );
+  return saveWebProfileArtists(next);
+}
+
+export function clearWebProfileArtists() {
+  return saveWebProfileArtists([]);
 }
 
 // --- Gemini AI usage stats ---
@@ -337,10 +403,13 @@ export function exportBackupPayload() {
     app: 'garimpo',
     exportedAt: new Date().toISOString(),
     history: loadWebHistory(),
+    profileArtists: loadWebProfileArtists(),
     aiUsage: loadWebAiUsage(),
     impressions: loadWebDailyImpressions(),
     preferences: {
       clientId: cfg.clientId || '',
+      aiProvider: cfg.aiProvider || 'gemini',
+      aiAutoLore: Boolean(cfg.aiAutoLore),
       preferSpotifyApp: Boolean(cfg.preferSpotifyApp),
     },
   };
@@ -366,6 +435,10 @@ export function importBackupPayload(raw) {
     saveWebHistory({ items: merged });
   }
 
+  if (Array.isArray(raw.profileArtists)) {
+    saveWebProfileArtists(raw.profileArtists);
+  }
+
   if (raw.aiUsage && typeof raw.aiUsage === 'object') {
     writeStorage(KEYS.aiUsage, raw.aiUsage);
   }
@@ -377,13 +450,17 @@ export function importBackupPayload(raw) {
   if (raw.preferences && typeof raw.preferences === 'object') {
     saveWebConfig({
       ...(raw.preferences.clientId ? { clientId: raw.preferences.clientId } : {}),
+      ...(raw.preferences.aiProvider ? { aiProvider: raw.preferences.aiProvider } : {}),
+      ...(typeof raw.preferences.aiAutoLore === 'boolean'
+        ? { aiAutoLore: raw.preferences.aiAutoLore }
+        : {}),
       ...(typeof raw.preferences.preferSpotifyApp === 'boolean'
         ? { preferSpotifyApp: raw.preferences.preferSpotifyApp }
         : {}),
     });
   }
 
-  if (importedAlbums === 0 && !raw.aiUsage && !raw.preferences) {
+  if (importedAlbums === 0 && !raw.aiUsage && !raw.preferences && !Array.isArray(raw.profileArtists)) {
     throw new Error('Nenhum dado compatível encontrado no JSON.');
   }
 

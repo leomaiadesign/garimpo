@@ -276,11 +276,41 @@ export function toSpotifyAppUri(url) {
   return null;
 }
 
-export function openSpotifyUrl(url, preferApp = true) {
+export function detectDevicePlatform(
+  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0
+) {
+  const ua = String(userAgent || '');
+  const touches = Number(maxTouchPoints || 0);
+
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && touches > 1)) {
+    return { os: 'ios', isMobile: true, label: 'iPhone / iPad' };
+  }
+  if (/Android/i.test(ua)) {
+    return { os: 'android', isMobile: true, label: 'Android' };
+  }
+  if (/Mac OS X|Macintosh/i.test(ua)) {
+    return { os: 'macos', isMobile: false, label: 'Mac' };
+  }
+  if (/Windows|Win32|Win64/i.test(ua)) {
+    return { os: 'windows', isMobile: false, label: 'Windows' };
+  }
+  if (/Linux|X11/i.test(ua)) {
+    return { os: 'linux', isMobile: false, label: 'Linux' };
+  }
+  return { os: 'unknown', isMobile: false, label: 'Navegador' };
+}
+
+export function openSpotifyUrl(url, preferApp = false) {
   if (!url) return;
+  const device = detectDevicePlatform();
+  // On mobile, https://open.spotify.com hands off cleanly to the Spotify app if installed
+  if (device.isMobile) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
   const uri = toSpotifyAppUri(url);
   if (preferApp && uri) {
-    // Launch native desktop Spotify app protocol when preferred
     window.location.href = uri;
     return;
   }
@@ -377,6 +407,14 @@ export class WebSpotifyClient {
     }
 
     if (!res.ok) {
+      if (res.status === 403) {
+        const err = new Error(
+          'Conta não liberada no modo pessoal do Spotify (limite de 5 contas do Spotify). Use o Perfil Musical gratuito — funciona igual e sem limite!'
+        );
+        err.status = 403;
+        err.isSpotifyAllowlist = true;
+        throw err;
+      }
       const message = json?.error?.message || `HTTP ${res.status}`;
       const err = new Error(`Spotify API (${res.status}): ${message}`);
       err.status = res.status;
