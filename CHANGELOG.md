@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.2 — 2026-12-15
+- **Documentação, metadados e organização no GitHub:**
+  - Adicionado arquivo `LICENSE` (MIT) para detecção automática no repositório.
+  - Reescrito o `README.md` com visão geral clara, lista de recursos, árvore comentada da arquitetura, guia de execução local e informações de privacidade.
+  - Atualizados os metadados de `package.json` (`homepage`, `author`, `repository`, `keywords`), as tags Open Graph em `index.html` e a seção **About** do repositório no GitHub (`description`, website e `topics`).
+
 ## 2.3.1 — 2026-12-15
 - **Correções no mural visual & aba Artistas (`web/storage.js`, `web/onboarding-artists.js`, `src/deezer.js`, `web/app.js`):**
   - Aumentado o limite do Perfil Musical (`MAX_PROFILE_ARTISTS = 60` no lugar de 15), corrigindo o bug em que novos artistas selecionados no mural não recebiam a borda de seleção nem disparavam expansão.
