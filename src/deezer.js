@@ -215,7 +215,7 @@ export class DeezerClient {
   async searchArtist(name) {
     const norm = normalizeText(name);
     if (!norm) return null;
-    const cacheKey = `deezer:search:${norm}`;
+    const cacheKey = `deezer:search:v2:${norm}`;
     if (this.cache) {
       const cached = this.cache.get(cacheKey);
       if (cached !== undefined) return cached;
@@ -232,6 +232,7 @@ export class DeezerClient {
         ? {
             id: match.id,
             name: match.name,
+            image: match.picture_medium || match.picture_big || match.picture || '',
             nb_fan: match.nb_fan || 0,
             nb_album: match.nb_album || 0,
           }

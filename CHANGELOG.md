@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.1 — 2026-12-15
+- **Correções no mural visual & aba Artistas (`web/storage.js`, `web/onboarding-artists.js`, `src/deezer.js`, `web/app.js`):**
+  - Aumentado o limite do Perfil Musical (`MAX_PROFILE_ARTISTS = 60` no lugar de 15), corrigindo o bug em que novos artistas selecionados no mural não recebiam a borda de seleção nem disparavam expansão.
+  - Corrigido o botão **Mostrar mais artistas** para anexar novos parecidos sempre no final da grade (e usar também artistas ainda sem ID resolvido como âncora).
+  - Adicionada hidratação automática de fotos/IDs para artistas migrados de avaliações antigas ou promovidos por notas (`bootstrap()`, aba **Artistas** e **Explorar no mural**).
+  - Removida a duplicação entre *Seu Perfil Musical* e *Promovidos pelas suas notas* na aba **Artistas**, com quebra limpa em até 2 linhas para nomes longos.
+
 ## 2.3.0 — 2026-12-15
 - **Home de seleção 100% focada & retratos maiores:**
   - Removidos a barra de navegação (`topbar`) e o footer durante a escolha inicial de artistas e o carregamento *"Montando seu garimpo"*, mantendo o foco total na curadoria.

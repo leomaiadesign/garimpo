@@ -1,6 +1,7 @@
 import { APP_NAME, APP_VERSION } from './version.js';
 import {
   DEFAULT_MAX_DAILY_APPEARANCES,
+  MAX_PROFILE_ARTISTS,
   WebDiskCache,
   addWebProfileArtist,
   clearWebDailyImpressions,
@@ -99,10 +100,13 @@ const state = {
   configuringProfile: false,
   wallArtists: STARTER_ARTISTS.map((a) => ({ ...a })),
   wallExpandedIds: new Set(),
+  wallExpandedNames: new Set(),
   wallExpandingCount: 0,
   wallSearchQuery: '',
   wallSearchResults: [],
   wallSearchLoading: false,
+  artistPhotosByName: new Map(),
+  hydratingArtists: false,
   pickerQuery: '',
   pickerLoading: false,
   pickerResults: [],
@@ -500,13 +504,29 @@ async function runDiscover({ force = false } = {}) {
         sourceLabel = seeds.length === 1 ? `Foco em ${seeds[0].name}` : `Busca: ${seeds.map((s) => s.name).slice(0, 3).join(', ')}`;
       }
     } else {
-      const baseSeeds = savedProfile.map((a, idx) => ({
+      let profilePool = savedProfile;
+      if (savedProfile.length > 14) {
+        const shuffled = [...savedProfile];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        profilePool = shuffled.slice(0, 14);
+      }
+      const baseSeeds = profilePool.map((a, idx) => ({
         name: a.name,
         rank: idx + 1,
         weight: 1 / Math.sqrt(idx + 1),
       }));
       seeds = mergeRatedSeeds(baseSeeds, boostedSeeds, 6);
-      allKnownTopNames = seeds.map((s) => s.name);
+      const knownSeen = new Set();
+      allKnownTopNames = [];
+      for (const name of [...savedProfile.map((a) => a.name), ...boostedSeeds.map((s) => s.name)]) {
+        const norm = normalizeText(name);
+        if (!norm || knownSeen.has(norm)) continue;
+        knownSeen.add(norm);
+        allKnownTopNames.push(name);
+      }
       const extraRated = Math.max(0, seeds.length - baseSeeds.length);
       sourceLabel = extraRated > 0
         ? `Seu perfil musical · +${extraRated} das suas notas`
@@ -1137,7 +1157,162 @@ function syncWallSelectionDom() {
   }
 }
 
-function insertWallTilesIntoDom(inserted, anchorArtistId = null, insertAtStart = false) {
+function updateWallTileDomMetadata(artist) {
+  if (!artist?.name) return;
+  const targetNorm = normalizeText(artist.name);
+  const grid = document.getElementById('artist-wall-grid');
+  if (!grid) return;
+
+  const imgUrl = artistImageUrl(artist);
+  grid.querySelectorAll('.artist-wall-tile').forEach((btn) => {
+    if (normalizeText(btn.dataset.name || '') !== targetNorm) return;
+    if (artist.id && !btn.dataset.id) btn.dataset.id = String(artist.id);
+    if (artist.fans && (!btn.dataset.fans || btn.dataset.fans === '0')) {
+      btn.dataset.fans = String(artist.fans);
+    }
+    if (imgUrl) {
+      btn.dataset.image = imgUrl;
+      const clip = btn.querySelector('.artist-wall-avatar-clip');
+      if (clip && !clip.querySelector('img')) {
+        clip.innerHTML = `<img class="artist-wall-avatar" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(artist.name)}" loading="lazy" />`;
+      }
+    }
+  });
+}
+
+async function hydrateArtistsMetadata() {
+  if (state.hydratingArtists) return;
+  state.hydratingArtists = true;
+
+  try {
+    const starterByName = new Map(STARTER_ARTISTS.map((s) => [normalizeText(s.name), s]));
+    const saved = loadWebProfileArtists();
+    const boosted = extractProfileFeedback(loadWebHistory().items).boostedSeeds;
+
+    let profileDirty = false;
+    let photoMapChanged = false;
+    const updatedSaved = saved.map((a) => {
+      const norm = normalizeText(a.name);
+      const existingImg = artistImageUrl(a);
+      if (existingImg && !state.artistPhotosByName.has(norm)) {
+        state.artistPhotosByName.set(norm, existingImg);
+        photoMapChanged = true;
+      }
+      const starter = starterByName.get(norm);
+      if (starter && (!a.id || !a.image || !a.fans)) {
+        profileDirty = true;
+        state.artistPhotosByName.set(norm, starter.image);
+        photoMapChanged = true;
+        return {
+          ...a,
+          id: a.id || starter.id,
+          image: a.image || starter.image,
+          fans: Number(a.fans || starter.fans || 0),
+        };
+      }
+      return a;
+    });
+
+    for (const s of boosted) {
+      const norm = normalizeText(s.name);
+      if (state.artistPhotosByName.has(norm)) continue;
+      const starter = starterByName.get(norm);
+      if (starter?.image) {
+        state.artistPhotosByName.set(norm, starter.image);
+        photoMapChanged = true;
+      }
+    }
+
+    const toFetch = [];
+    const queuedNames = new Set();
+    const queueIfMissing = (name, needsProfile = false) => {
+      const norm = normalizeText(name);
+      if (!norm || queuedNames.has(norm)) return;
+      const hasPhoto = Boolean(state.artistPhotosByName.get(norm));
+      const profEntry = updatedSaved.find((p) => normalizeText(p.name) === norm);
+      const missingProf = needsProfile && profEntry && (!profEntry.id || !profEntry.image);
+      if (!hasPhoto || missingProf) {
+        queuedNames.add(norm);
+        toFetch.push(name);
+      }
+    };
+
+    for (const a of updatedSaved) queueIfMissing(a.name, true);
+    for (const b of boosted) queueIfMissing(b.name, false);
+
+    if (profileDirty) {
+      saveWebProfileArtists(updatedSaved);
+      for (const a of updatedSaved) updateWallTileDomMetadata(a);
+    }
+
+    if (toFetch.length > 0) {
+      const resolvedList = [];
+      for (const name of toFetch.slice(0, 14)) {
+        const found = await deezer.searchArtist(name);
+        if (!found) continue;
+        const norm = normalizeText(name);
+        const imgUrl = artistImageUrl(found);
+        if (imgUrl) {
+          state.artistPhotosByName.set(norm, imgUrl);
+          photoMapChanged = true;
+        }
+        resolvedList.push({
+          norm,
+          id: found.id || null,
+          image: imgUrl,
+          fans: Number(found.nb_fan || 0),
+        });
+      }
+
+      if (resolvedList.length > 0) {
+        const byNorm = new Map(resolvedList.map((r) => [r.norm, r]));
+        const finalSaved = updatedSaved.map((a) => {
+          const r = byNorm.get(normalizeText(a.name));
+          if (!r) return a;
+          profileDirty = true;
+          return {
+            ...a,
+            id: a.id || r.id,
+            image: a.image || r.image,
+            fans: Number(a.fans || r.fans || 0),
+          };
+        });
+        if (profileDirty) {
+          saveWebProfileArtists(finalSaved);
+        }
+
+        state.wallArtists = state.wallArtists.map((w) => {
+          const r = byNorm.get(normalizeText(w.name));
+          if (!r) return w;
+          const enriched = {
+            ...w,
+            id: w.id || r.id,
+            image: w.image || r.image,
+            fans: Number(w.fans || r.fans || 0),
+          };
+          updateWallTileDomMetadata(enriched);
+          return enriched;
+        });
+      }
+      cache.flush();
+    }
+
+    if (profileDirty || photoMapChanged) {
+      if (state.tab === 'artistas') {
+        render();
+      } else if (state.buildingProfile) {
+        syncWallSelectionDom();
+      }
+    }
+  } finally {
+    state.hydratingArtists = false;
+  }
+}
+
+function insertWallTilesIntoDom(
+  inserted,
+  { anchorArtistId = null, anchorArtistName = '', insertPosition = 'after' } = {}
+) {
   const grid = document.getElementById('artist-wall-grid');
   if (!grid || !inserted.length || state.wallSearchQuery.trim()) return;
 
@@ -1149,18 +1324,28 @@ function insertWallTilesIntoDom(inserted, anchorArtistId = null, insertAtStart =
   const newNodes = Array.from(temp.children);
   if (newNodes.length === 0) return;
 
-  const anchorEl = anchorArtistId != null
-    ? Array.from(grid.querySelectorAll('.artist-wall-tile')).find(
-        (el) => Number(el.dataset.id) === Number(anchorArtistId)
-      )
-    : null;
-
-  if (insertAtStart) {
+  if (insertPosition === 'prepend') {
     const first = grid.firstChild;
     for (const node of newNodes) {
       grid.insertBefore(node, first);
     }
     return;
+  }
+
+  if (insertPosition === 'append') {
+    for (const node of newNodes) {
+      grid.appendChild(node);
+    }
+    return;
+  }
+
+  const tiles = Array.from(grid.querySelectorAll('.artist-wall-tile'));
+  const targetNameNorm = anchorArtistName ? normalizeText(anchorArtistName) : '';
+  let anchorEl = anchorArtistId != null
+    ? tiles.find((el) => Number(el.dataset.id) === Number(anchorArtistId))
+    : null;
+  if (!anchorEl && targetNameNorm) {
+    anchorEl = tiles.find((el) => normalizeText(el.dataset.name || '') === targetNameNorm);
   }
 
   if (anchorEl) {
@@ -1176,12 +1361,34 @@ function insertWallTilesIntoDom(inserted, anchorArtistId = null, insertAtStart =
   }
 }
 
-async function expandWallForArtist(artist, { insertAtStart = false, maxInsert = 6 } = {}) {
+async function expandWallForArtist(artist, { insertPosition = 'after', maxInsert = 6 } = {}) {
+  const normName = normalizeText(artist?.name || '');
   let artistId = Number(artist?.id || 0);
+  if (normName) state.wallExpandedNames.add(normName);
+
   if (!artistId && artist?.name) {
     const match = await deezer.searchArtist(artist.name);
     artistId = Number(match?.id || 0);
+    if (artistId) {
+      const img = artistImageUrl(match);
+      if (img && normName) state.artistPhotosByName.set(normName, img);
+      const enriched = {
+        id: artistId,
+        name: artist.name,
+        image: img || artist.image || '',
+        fans: Number(match?.nb_fan || artist.fans || 0),
+      };
+      state.wallArtists = state.wallArtists.map((w) =>
+        normalizeText(w.name) === normName ? { ...w, ...enriched } : w
+      );
+      updateWallTileDomMetadata(enriched);
+      if (loadWebProfileArtists().some((p) => normalizeText(p.name) === normName)) {
+        addWebProfileArtist(enriched);
+        syncWallSelectionDom();
+      }
+    }
   }
+
   if (!artistId || state.wallExpandedIds.has(artistId)) return 0;
 
   state.wallExpandedIds.add(artistId);
@@ -1190,13 +1397,18 @@ async function expandWallForArtist(artist, { insertAtStart = false, maxInsert = 
     const related = await deezer.getRelatedArtists(artistId, Math.max(12, maxInsert * 2));
     cache.flush();
     const { list, inserted } = mergeExpandedArtists(state.wallArtists, related, {
-      afterArtistId: insertAtStart ? null : artistId,
+      afterArtistId: artistId,
+      afterArtistName: artist?.name || '',
       maxInsert,
-      insertAtStart,
+      insertPosition,
     });
     state.wallArtists = list;
     if (state.buildingProfile && !state.wallSearchQuery.trim() && inserted.length > 0) {
-      insertWallTilesIntoDom(inserted, insertAtStart ? null : artistId, insertAtStart);
+      insertWallTilesIntoDom(inserted, {
+        anchorArtistId: artistId,
+        anchorArtistName: artist?.name || '',
+        insertPosition,
+      });
     }
     return inserted.length;
   } finally {
@@ -1633,6 +1845,8 @@ function renderHistoricoTab() {
 function renderArtistasTab() {
   const feedback = extractProfileFeedback(loadWebHistory().items);
   const savedProfile = loadWebProfileArtists();
+  const savedNameSet = new Set(savedProfile.map((a) => normalizeText(a.name)));
+  const ratedOnly = feedback.boostedSeeds.filter((s) => !savedNameSet.has(normalizeText(s.name)));
 
   const savedProfileSection = `
     <section class="section-block">
@@ -1673,8 +1887,9 @@ function renderArtistasTab() {
         <div class="artist-grid">
           ${savedProfile.map((a) => {
             const initials = escapeHtml((a.name || '?').slice(0, 2).toUpperCase());
-            const avatar = a.image
-              ? `<img class="artist-avatar" src="${escapeHtml(a.image)}" alt="${escapeHtml(a.name)}" loading="lazy" />`
+            const imgUrl = artistImageUrl(a) || state.artistPhotosByName.get(normalizeText(a.name)) || '';
+            const avatar = imgUrl
+              ? `<img class="artist-avatar" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(a.name)}" loading="lazy" />`
               : `<div class="artist-avatar-placeholder">${initials}</div>`;
             return `
               <div class="artist-card">
@@ -1693,23 +1908,30 @@ function renderArtistasTab() {
     </section>
   `;
 
-  const ratedSection = feedback.boostedSeeds.length > 0
+  const ratedSection = ratedOnly.length > 0
     ? `
       <section class="section-block">
         <div class="section-head">
           <h2 class="section-title">Promovidos pelas suas notas</h2>
         </div>
         <div class="artist-grid">
-          ${feedback.boostedSeeds.map((s) => `
-            <div class="artist-card">
-              <div class="artist-avatar-placeholder">${escapeHtml(s.name.slice(0, 2).toUpperCase())}</div>
-              <div class="artist-meta">
-                <p class="artist-name">${escapeHtml(s.name)}</p>
-                <p class="artist-sub">Nota máxima ${s.rating}/10</p>
+          ${ratedOnly.map((s) => {
+            const initials = escapeHtml(s.name.slice(0, 2).toUpperCase());
+            const imgUrl = state.artistPhotosByName.get(normalizeText(s.name)) || '';
+            const avatar = imgUrl
+              ? `<img class="artist-avatar" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(s.name)}" loading="lazy" />`
+              : `<div class="artist-avatar-placeholder">${initials}</div>`;
+            return `
+              <div class="artist-card">
+                ${avatar}
+                <div class="artist-meta">
+                  <p class="artist-name">${escapeHtml(s.name)}</p>
+                  <p class="artist-sub">Nota máxima ${s.rating}/10</p>
+                </div>
+                <button class="btn btn-neutral btn-sm" data-action="discover-artist" data-artist="${escapeHtml(s.name)}">Garimpar</button>
               </div>
-              <button class="btn btn-neutral btn-sm" data-action="discover-artist" data-artist="${escapeHtml(s.name)}">Garimpar</button>
-            </div>
-          `).join('')}
+            `;
+          }).join('')}
         </div>
       </section>
     `
@@ -2367,6 +2589,8 @@ document.addEventListener('click', async (e) => {
       runDiscover();
     } else if (nextTab === 'horizontes' && !state.horizonsData && !state.horizonsLoading) {
       runHorizons();
+    } else if (nextTab === 'artistas') {
+      hydrateArtistsMetadata();
     }
     return;
   }
@@ -2414,12 +2638,18 @@ document.addEventListener('click', async (e) => {
     };
     if (!artist.name) return;
 
-    const existing = loadWebProfileArtists().find(
+    const savedBefore = loadWebProfileArtists();
+    const existing = savedBefore.find(
       (a) => normalizeText(a.name) === normalizeText(artist.name)
     );
     if (existing) {
       removeWebProfileArtist(artist.name);
       syncWallSelectionDom();
+      return;
+    }
+
+    if (savedBefore.length >= MAX_PROFILE_ARTISTS) {
+      showToast(`Limite de ${MAX_PROFILE_ARTISTS} artistas no perfil atingido.`);
       return;
     }
 
@@ -2429,12 +2659,15 @@ document.addEventListener('click', async (e) => {
     const fromSearch = Boolean(state.wallSearchQuery.trim());
     if (fromSearch) {
       const merged = mergeExpandedArtists(state.wallArtists, [artist], {
-        insertAtStart: true,
+        insertPosition: 'prepend',
         maxInsert: 1,
       });
       state.wallArtists = merged.list;
     }
-    expandWallForArtist(artist, { insertAtStart: fromSearch, maxInsert: 6 });
+    expandWallForArtist(artist, {
+      insertPosition: fromSearch ? 'prepend' : 'after',
+      maxInsert: 6,
+    });
     return;
   }
 
@@ -2455,12 +2688,18 @@ document.addEventListener('click', async (e) => {
       btn.textContent = 'Buscando parecidos...';
     }
     try {
-      const candidates = [...loadWebProfileArtists(), ...state.wallArtists].filter(
-        (a) => a?.id && !state.wallExpandedIds.has(Number(a.id))
-      );
+      const seenCandidate = new Set();
+      const candidates = [...loadWebProfileArtists(), ...state.wallArtists].filter((a) => {
+        const norm = normalizeText(a?.name || '');
+        if (!norm || seenCandidate.has(norm)) return false;
+        seenCandidate.add(norm);
+        if (a.id && state.wallExpandedIds.has(Number(a.id))) return false;
+        if (state.wallExpandedNames.has(norm)) return false;
+        return true;
+      });
       let added = 0;
-      for (const anchor of candidates.slice(0, 3)) {
-        added += await expandWallForArtist(anchor, { insertAtStart: false, maxInsert: 8 });
+      for (const anchor of candidates.slice(0, 6)) {
+        added += await expandWallForArtist(anchor, { insertPosition: 'append', maxInsert: 8 });
         if (added >= 6) break;
       }
       if (added === 0) {
@@ -2480,7 +2719,7 @@ document.addEventListener('click', async (e) => {
     const saved = loadWebProfileArtists();
     if (saved.length > 0) {
       const merged = mergeExpandedArtists(state.wallArtists, saved, {
-        insertAtStart: true,
+        insertPosition: 'prepend',
         maxInsert: saved.length,
       });
       state.wallArtists = merged.list;
@@ -2493,6 +2732,7 @@ document.addEventListener('click', async (e) => {
     state.wallSearchResults = [];
     state.tab = 'descobrir';
     render();
+    hydrateArtistsMetadata();
     return;
   }
 
@@ -2890,6 +3130,7 @@ async function bootstrap() {
   }
 
   render();
+  hydrateArtistsMetadata();
 
   if (loadWebProfileArtists().length > 0) {
     runDiscover();

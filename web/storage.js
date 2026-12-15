@@ -138,6 +138,8 @@ function normArtistKey(name) {
     .trim();
 }
 
+export const MAX_PROFILE_ARTISTS = 60;
+
 export function loadWebProfileArtists() {
   const raw = readStorage(KEYS.profileArtists, []);
   return Array.isArray(raw) ? raw.filter((a) => a && a.name) : [];
@@ -146,7 +148,7 @@ export function loadWebProfileArtists() {
 export function saveWebProfileArtists(list) {
   const clean = (Array.isArray(list) ? list : [])
     .filter((a) => a && a.name)
-    .slice(0, 15);
+    .slice(0, MAX_PROFILE_ARTISTS);
   writeStorage(KEYS.profileArtists, clean);
   return clean;
 }
@@ -156,9 +158,24 @@ export function addWebProfileArtist(artist) {
   const current = loadWebProfileArtists();
   const targetNorm = normArtistKey(artist.name);
   if (!targetNorm) return current;
-  if (current.some((a) => normArtistKey(a.name) === targetNorm)) {
+
+  const existingIdx = current.findIndex((a) => normArtistKey(a.name) === targetNorm);
+  if (existingIdx >= 0) {
+    const prev = current[existingIdx];
+    const next = [...current];
+    next[existingIdx] = {
+      ...prev,
+      id: prev.id || artist.id || null,
+      image: prev.image || artist.image || '',
+      fans: Number(prev.fans || artist.fans || 0),
+    };
+    return saveWebProfileArtists(next);
+  }
+
+  if (current.length >= MAX_PROFILE_ARTISTS) {
     return current;
   }
+
   const next = [
     ...current,
     {

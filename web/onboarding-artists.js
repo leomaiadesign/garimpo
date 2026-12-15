@@ -45,12 +45,21 @@ export const STARTER_ARTISTS = RAW_STARTERS.map((a) => ({
 
 /**
  * Merge newly discovered/related artists into the onboarding wall without duplicates.
- * When `afterArtistId` matches an artist in `currentList`, inserts immediately after it.
+ * Supports:
+ * - insertPosition = 'after' (default): inserts right after the matching artist (by ID or normalized name)
+ * - insertPosition = 'append': always appends to the end of the wall
+ * - insertPosition = 'prepend' (or insertAtStart = true): inserts at the top of the wall
  */
 export function mergeExpandedArtists(
   currentList,
   incomingList,
-  { afterArtistId = null, maxInsert = 6, insertAtStart = false } = {}
+  {
+    afterArtistId = null,
+    afterArtistName = '',
+    maxInsert = 6,
+    insertAtStart = false,
+    insertPosition = insertAtStart ? 'prepend' : 'after',
+  } = {}
 ) {
   const base = Array.isArray(currentList) ? [...currentList] : [];
   const seenIds = new Set(base.map((a) => Number(a.id)).filter(Boolean));
@@ -80,17 +89,26 @@ export function mergeExpandedArtists(
     return { list: base, inserted: [] };
   }
 
-  if (insertAtStart) {
+  if (insertAtStart || insertPosition === 'prepend') {
     return { list: [...inserted, ...base], inserted };
   }
 
+  if (insertPosition === 'append') {
+    return { list: [...base, ...inserted], inserted };
+  }
+
+  const targetNameNorm = afterArtistName ? normalizeText(afterArtistName) : '';
+  let anchorIdx = -1;
   if (afterArtistId != null) {
-    const anchorIdx = base.findIndex((a) => Number(a.id) === Number(afterArtistId));
-    if (anchorIdx >= 0) {
-      const next = [...base];
-      next.splice(anchorIdx + 1, 0, ...inserted);
-      return { list: next, inserted };
-    }
+    anchorIdx = base.findIndex((a) => Number(a.id) === Number(afterArtistId));
+  }
+  if (anchorIdx < 0 && targetNameNorm) {
+    anchorIdx = base.findIndex((a) => normalizeText(a.name) === targetNameNorm);
+  }
+  if (anchorIdx >= 0) {
+    const next = [...base];
+    next.splice(anchorIdx + 1, 0, ...inserted);
+    return { list: next, inserted };
   }
 
   return { list: [...base, ...inserted], inserted };

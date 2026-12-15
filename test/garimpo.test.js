@@ -784,7 +784,7 @@ test('web version stays in sync with package.json and web/seed-data.js stays cle
   const { SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '2.3.0');
+  assert.equal(WEB_VERSION, '2.3.1');
   assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 0);
   assert.equal(SEED_AI_USAGE.calls || 0, 0);
 
@@ -1075,5 +1075,42 @@ test('onboarding-artists exposes 24 diverse starters and mergeExpandedArtists in
     assert.equal(related[0].image, 'https://img.example/jb2.jpg');
   } finally {
     globalThis.fetch = originalFetch;
+  }
+
+  const { MAX_PROFILE_ARTISTS } = await import('../web/storage.js');
+  assert.equal(MAX_PROFILE_ARTISTS, 60);
+
+  // Append mode & name-anchor fallback when artist starts with id: null
+  const withNullAnchor = [{ id: null, name: 'Don Toliver', image: '', fans: 0 }, ...STARTER_ARTISTS];
+  const afterByName = mergeExpandedArtists(
+    withNullAnchor,
+    [{ id: 99901, name: 'SoFaygo', picture_medium: 'https://img.example/sf.jpg', nb_fan: 50000 }],
+    { afterArtistId: null, afterArtistName: 'Don Toliver', maxInsert: 6, insertPosition: 'after' }
+  );
+  assert.equal(afterByName.list[0].name, 'Don Toliver');
+  assert.equal(afterByName.list[1].name, 'SoFaygo');
+
+  const appended = mergeExpandedArtists(
+    STARTER_ARTISTS,
+    [{ id: 99902, name: 'Khruangbin', picture_medium: 'https://img.example/kh.jpg', nb_fan: 300000 }],
+    { insertPosition: 'append', maxInsert: 6 }
+  );
+  assert.equal(appended.list[appended.list.length - 1].name, 'Khruangbin');
+
+  // DeezerClient.searchArtist now returns image field
+  const origFetch2 = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        data: [{ id: 123, name: 'Don Toliver', picture_medium: 'https://img.example/dt.jpg', nb_fan: 900000, nb_album: 6 }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  try {
+    const client = new DeezerClient({ useCache: false });
+    const found = await client.searchArtist('Don Toliver');
+    assert.equal(found?.image, 'https://img.example/dt.jpg');
+  } finally {
+    globalThis.fetch = origFetch2;
   }
 });
