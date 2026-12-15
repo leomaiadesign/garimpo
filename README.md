@@ -3,6 +3,7 @@
 Aplicação web e CLI para descobrir **novos álbuns inteiros** fora do piloto automático dos algoritmos — **100% gratuita, sem login e rodando direto no navegador**.
 
 [![Acessar app](https://img.shields.io/badge/Acessar_app-GitHub_Pages-09090b?style=flat-square)](https://leomaiadesign.github.io/garimpo/)
+[![Vibe Coding](https://img.shields.io/badge/feito_com-vibe_coding-18181b?style=flat-square)](#sobre-o-projeto)
 [![Versão](https://img.shields.io/badge/versão-2.3.3-ff5a00?style=flat-square)](./CHANGELOG.md)
 [![Licença MIT](https://img.shields.io/badge/licença-MIT-52525b?style=flat-square)](./LICENSE)
 [![Zero dependências](https://img.shields.io/badge/dependências-0-ececee?style=flat-square)](#como-rodar-localmente)
@@ -16,6 +17,9 @@ Aplicação web e CLI para descobrir **novos álbuns inteiros** fora do piloto a
 O **garimpo** nasceu para quem quer ouvir discos do começo ao fim em vez de depender só de playlists automáticas. Em vez de exigir criação de conta ou conexão OAuth com plataformas fechadas, você monta seu **Perfil Musical** escolhendo artistas diretamente em um mural visual. A partir disso, o motor cruza conexões do catálogo do Deezer, evita repetições no mesmo dia e entrega recomendações organizadas por afinidade, lançamentos e achados fora da bolha.
 
 Todo o projeto roda com JavaScript moderno (**ES Modules puros**, sem frameworks e sem etapa de build), com uma versão completa para navegador no GitHub Pages e uma CLI/TUI para terminal em Node.js.
+
+> [!NOTE]
+> **Projeto de vibe coding:** sou designer, não programador — o **garimpo** foi criado e iterado com apoio de IA como um projeto pessoal para descobrir e ouvir álbuns inteiros. Ideias, feedbacks e melhorias no código são bem-vindos.
 
 ## Recursos
 
@@ -94,6 +98,6 @@ node ./bin/garimpo.js
 
 ## Autor e licença
 
-Desenvolvido por **Léo Maia** — [Behance](https://www.behance.net/leomaia_design) · [GitHub](https://github.com/leomaiadesign).
+Criado por **Léo Maia** (designer) — [Behance](https://www.behance.net/leomaia_design) · [GitHub](https://github.com/leomaiadesign).
 
 Distribuído sob a licença [MIT](./LICENSE).
