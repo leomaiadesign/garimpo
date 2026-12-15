@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.0 — 2026-12-15
+- **Home de seleção 100% focada & retratos maiores:**
+  - Removidos a barra de navegação (`topbar`) e o footer durante a escolha inicial de artistas e o carregamento *"Montando seu garimpo"*, mantendo o foco total na curadoria.
+  - Aumentados os retratos dos artistas no mural (`152px` no desktop / `100px` no mobile) com destaque suave e efeito saltado (`cubic-bezier`) no hover e na seleção.
+- **Fluidez geral em todo o app (`web/styles.css` + `web/app.js`):**
+  - Transições suaves entre abas (`pageEnter`), modais (`modalIn`), notificações (`toastIn`), cartões de álbum e toques táteis em botões, respeitando `prefers-reduced-motion`.
+- **Footer fixo com créditos (telas do app):**
+  - Rodapé fixo translúcido nas abas principais exibindo versão, **Desenvolvido por Léo Maia**, link para o **GitHub** do projeto (`leomaiadesign/garimpo`) e **Behance** (`behance.net/leomaia_design`).
+
 ## 2.2.0 — 2026-12-15
 - **Home visual com mural de artistas e expansão inteligente (`web/onboarding-artists.js`):**
   - Nova tela inicial com grade visual de **24 artistas diversos com fotos** e busca instantânea no topo, substituindo o campo vazio anterior.

@@ -138,6 +138,7 @@ let toastTimer = null;
 let previewSeq = 0;
 let pickerDebounceTimer = null;
 let wallSearchDebounceTimer = null;
+let lastRenderedViewKey = '';
 
 function getActiveAiConfig(cfg = loadWebConfig()) {
   const provider = cfg.aiProvider === 'groq' ? 'groq' : 'gemini';
@@ -1062,7 +1063,7 @@ function renderWallTileHtml(artist, isSelected, isNew = false) {
       data-fans="${escapeHtml(artist.fans ?? artist.nb_fan ?? 0)}"
     >
       <span class="artist-wall-avatar-wrap">
-        ${avatarHtml}
+        <span class="artist-wall-avatar-clip">${avatarHtml}</span>
         <span class="artist-wall-check" aria-hidden="true">✓</span>
       </span>
       <span class="artist-wall-name">${escapeHtml(artist.name)}</span>
@@ -1243,6 +1244,10 @@ function renderDiscoverTab() {
     return `
       <section class="onboarding-wall-section">
         <div class="onboarding-header">
+          <div class="onboarding-brand">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span>${APP_NAME}</span>
+          </div>
           <h1>Escolha artistas que você curte</h1>
           <p>Clique nos que você gosta — novos parecidos aparecem automaticamente.</p>
         </div>
@@ -2057,6 +2062,15 @@ function render() {
   else if (state.tab === 'historico') viewHtml = renderHistoricoTab();
   else if (state.tab === 'artistas') viewHtml = renderArtistasTab();
 
+  const isOnboardingFocus =
+    state.tab === 'descobrir' &&
+    ((state.configuringProfile && state.discoverLoading) ||
+      (state.buildingProfile && !state.discoverData && !state.discoverLoading && !state.discoverError));
+
+  const viewKey = `${state.tab}:${isOnboardingFocus ? (state.configuringProfile ? 'setup' : 'wall') : 'main'}`;
+  const shouldAnimateView = lastRenderedViewKey !== '' && lastRenderedViewKey !== viewKey;
+  lastRenderedViewKey = viewKey;
+
   const topbarActions = `
     <div class="topbar-actions">
       <button class="btn btn-ghost btn-pill-cta btn-sm" data-action="open-settings">Configurações</button>
@@ -2064,33 +2078,45 @@ function render() {
   `;
 
   root.innerHTML = `
-    <header class="topbar">
-      <div class="topbar-inner">
-        <button class="brand" data-action="go-home">
-          <span class="brand-mark" aria-hidden="true"></span>
-          <span>${APP_NAME}</span>
-        </button>
+    ${isOnboardingFocus ? '' : `
+      <header class="topbar">
+        <div class="topbar-inner">
+          <button class="brand" data-action="go-home">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span>${APP_NAME}</span>
+          </button>
 
-        <nav class="nav-pills" aria-label="Navegação principal">
-          ${tabs.map((t) => `
-            <button class="nav-pill ${state.tab === t.id ? 'is-active' : ''}" data-action="set-tab" data-tab="${t.id}">
-              ${escapeHtml(t.label)}
-            </button>
-          `).join('')}
-        </nav>
+          <nav class="nav-pills" aria-label="Navegação principal">
+            ${tabs.map((t) => `
+              <button class="nav-pill ${state.tab === t.id ? 'is-active' : ''}" data-action="set-tab" data-tab="${t.id}">
+                ${escapeHtml(t.label)}
+              </button>
+            `).join('')}
+          </nav>
 
-        ${topbarActions}
+          ${topbarActions}
+        </div>
+      </header>
+    `}
+
+    <main class="page ${isOnboardingFocus ? 'is-onboarding' : ''}">
+      <div class="page-view ${shouldAnimateView ? 'is-entering' : ''}">
+        ${viewHtml}
       </div>
-    </header>
-
-    <main class="page">
-      ${viewHtml}
     </main>
 
-    <footer class="footer">
-      <span>${APP_NAME} v${APP_VERSION}</span>
-      <span>Dados salvos no navegador</span>
-    </footer>
+    ${isOnboardingFocus ? '' : `
+      <footer class="footer-fixed">
+        <div class="footer-inner">
+          <span>${APP_NAME} v${APP_VERSION}</span>
+          <div class="footer-links">
+            <span>Desenvolvido por <strong style="color:var(--color-obsidian);font-weight:600;">Léo Maia</strong></span>
+            <a class="footer-link" href="https://github.com/leomaiadesign/garimpo" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+            <a class="footer-link" href="https://www.behance.net/leomaia_design" target="_blank" rel="noopener noreferrer">Behance ↗</a>
+          </div>
+        </div>
+      </footer>
+    `}
 
     ${renderLoreModal()}
     ${renderRateModal()}
@@ -2098,7 +2124,7 @@ function render() {
     ${renderSettingsModal()}
 
     ${state.toast ? `
-      <div class="toast" role="status">
+      <div class="toast ${isOnboardingFocus ? 'is-onboarding' : ''}" role="status">
         <span class="toast-dot"></span>
         <span>${escapeHtml(typeof state.toast === 'string' ? state.toast : state.toast.text)}</span>
         ${state.toast.hasUndo ? `<button class="toast-undo" data-action="undo-toast">Desfazer</button>` : ''}
@@ -2336,6 +2362,7 @@ document.addEventListener('click', async (e) => {
     const nextTab = target.dataset.tab;
     state.tab = nextTab;
     render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     if (nextTab === 'descobrir' && !state.discoverData && !state.discoverLoading && loadWebProfileArtists().length > 0) {
       runDiscover();
     } else if (nextTab === 'horizontes' && !state.horizonsData && !state.horizonsLoading) {
