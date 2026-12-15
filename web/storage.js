@@ -1,5 +1,4 @@
 import {
-  DEFAULT_SPOTIFY_CLIENT_ID,
   SEED_HISTORY,
   SEED_AI_USAGE,
 } from './seed-data.js';
@@ -7,7 +6,6 @@ import {
 const KEYS = {
   seeded: 'garimpo:v1:seeded',
   config: 'garimpo:v1:config',
-  tokens: 'garimpo:v1:tokens',
   history: 'garimpo:v1:history',
   profileArtists: 'garimpo:v1:profile-artists',
   aiUsage: 'garimpo:v1:ai-usage',
@@ -51,13 +49,12 @@ export function ensureSeeded() {
     }
     if (!window.localStorage.getItem(KEYS.config)) {
       writeStorage(KEYS.config, {
-        clientId: DEFAULT_SPOTIFY_CLIENT_ID,
+        musicApp: '',
+        preferLocalApp: true,
         aiProvider: 'gemini',
         geminiApiKey: '',
         groqApiKey: '',
         aiAutoLore: false,
-        preferSpotifyApp: false,
-        spotifyConnectedOnce: false,
       });
     }
     window.localStorage.setItem(KEYS.seeded, '1');
@@ -71,15 +68,20 @@ export function ensureSeeded() {
 export function loadWebConfig() {
   ensureSeeded();
   const saved = readStorage(KEYS.config, {});
+  const preferLocalApp =
+    typeof saved.preferLocalApp === 'boolean'
+      ? saved.preferLocalApp
+      : typeof saved.preferSpotifyApp === 'boolean'
+        ? saved.preferSpotifyApp
+        : true;
   return {
-    clientId: DEFAULT_SPOTIFY_CLIENT_ID,
+    musicApp: '',
     aiProvider: 'gemini',
     geminiApiKey: '',
     groqApiKey: '',
     aiAutoLore: false,
-    preferSpotifyApp: false,
-    spotifyConnectedOnce: false,
     ...saved,
+    preferLocalApp,
   };
 }
 
@@ -88,24 +90,6 @@ export function saveWebConfig(partial) {
   const next = { ...current, ...partial };
   writeStorage(KEYS.config, next);
   return next;
-}
-
-// --- Spotify OAuth tokens ---
-
-export function loadWebTokens() {
-  return readStorage(KEYS.tokens, null);
-}
-
-export function saveWebTokens(tokens) {
-  writeStorage(KEYS.tokens, tokens);
-}
-
-export function clearWebTokens() {
-  try {
-    window.localStorage.removeItem(KEYS.tokens);
-  } catch {
-    // ignore
-  }
 }
 
 // --- Album history & 1-10 ratings ---
@@ -407,10 +391,10 @@ export function exportBackupPayload() {
     aiUsage: loadWebAiUsage(),
     impressions: loadWebDailyImpressions(),
     preferences: {
-      clientId: cfg.clientId || '',
+      musicApp: cfg.musicApp || '',
+      preferLocalApp: Boolean(cfg.preferLocalApp),
       aiProvider: cfg.aiProvider || 'gemini',
       aiAutoLore: Boolean(cfg.aiAutoLore),
-      preferSpotifyApp: Boolean(cfg.preferSpotifyApp),
     },
   };
 }
@@ -448,15 +432,19 @@ export function importBackupPayload(raw) {
   }
 
   if (raw.preferences && typeof raw.preferences === 'object') {
+    const legacyLocal =
+      typeof raw.preferences.preferLocalApp === 'boolean'
+        ? raw.preferences.preferLocalApp
+        : typeof raw.preferences.preferSpotifyApp === 'boolean'
+          ? raw.preferences.preferSpotifyApp
+          : undefined;
     saveWebConfig({
-      ...(raw.preferences.clientId ? { clientId: raw.preferences.clientId } : {}),
+      ...(typeof raw.preferences.musicApp === 'string' ? { musicApp: raw.preferences.musicApp } : {}),
       ...(raw.preferences.aiProvider ? { aiProvider: raw.preferences.aiProvider } : {}),
       ...(typeof raw.preferences.aiAutoLore === 'boolean'
         ? { aiAutoLore: raw.preferences.aiAutoLore }
         : {}),
-      ...(typeof raw.preferences.preferSpotifyApp === 'boolean'
-        ? { preferSpotifyApp: raw.preferences.preferSpotifyApp }
-        : {}),
+      ...(typeof legacyLocal === 'boolean' ? { preferLocalApp: legacyLocal } : {}),
     });
   }
 

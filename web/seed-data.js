@@ -1,7 +1,5 @@
-// Default public client configuration for GitHub Pages deployment.
-// Secrets (Spotify OAuth tokens and AI API keys) stay strictly in each visitor's browser localStorage.
-
-export const DEFAULT_SPOTIFY_CLIENT_ID = "32ac42cd2c324ebb85cb675b7df48379";
+// Default empty initial data for public GitHub Pages visitors.
+// All user data (Musical Profile, history, ratings, and optional AI keys) stays local in each visitor's browser.
 
 export const SEED_HISTORY = {
   items: {},

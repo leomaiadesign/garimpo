@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0 — 2026-12-15
+- **Sem login do Spotify — 100% agnóstico de streaming (`web/music-apps.js`):**
+  - Removido completamente o login OAuth/PKCE do Spotify no app web (inclusive o limite de 5 contas do modo desenvolvedor). Qualquer pessoa abre o link e já monta seu **Perfil Musical** na hora, sem conta.
+  - **Seletor "Onde você ouve música?" ao clicar em Ouvir:** na primeira vez em que clicar em **Ouvir**, escolha seu player entre **Spotify**, **Apple Music**, **YouTube Music**, **Deezer**, **TIDAL** e **Amazon Music** (com opção editável em **Configurações → Onde ouvir os discos**).
+  - **Abertura local automática no desktop e redirecionamento mobile:** no Mac, Windows e Linux, **Spotify**, **Apple Music**, **Deezer** e **TIDAL** abrem direto no app instalado quando a opção está ativada (`spotify:`, `music://`, `deezer://`, `tidal://`), enquanto **YouTube Music** e **Amazon Music** abrem no navegador; no **iPhone / iPad** e **Android**, os links web redirecionam para o app correspondente.
+  - **Migração automática de dados:** suas avaliações antigas (`garimpo:v1:*`) permanecem preservadas no navegador e, caso o Perfil Musical esteja vazio, os artistas mais bem avaliados (7–10) passam a alimentá-lo automaticamente.
+
 ## 2.0.0 — 2026-12-15
 - **Lançamento compartilhável com amigos (100% gratuito e sem criar conta):**
   - **Perfil Musical salvo:** qualquer pessoa monta seu gosto em 15 segundos buscando artistas favoritos (com foto e autocomplete do catálogo) — fica salvo localmente no navegador e já abre direto nas recomendações personalizadas nas próximas visitas, evoluindo com as notas de 1 a 10 sem depender do limite de contas do Spotify.

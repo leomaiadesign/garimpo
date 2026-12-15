@@ -5,7 +5,6 @@ import {
   addWebProfileArtist,
   clearWebDailyImpressions,
   clearWebHistory,
-  clearWebTokens,
   ensureSeeded,
   exportBackupPayload,
   importBackupPayload,
@@ -19,16 +18,15 @@ import {
   removeWebAlbum,
   removeWebProfileArtist,
   saveWebConfig,
+  saveWebProfileArtists,
 } from './storage.js';
 import { WebDeezerClient } from './deezer-web.js';
 import {
-  WebSpotifyClient,
+  MUSIC_APPS,
   detectDevicePlatform,
-  getWebRedirectUri,
-  handleSpotifyCallbackIfPresent,
-  openSpotifyUrl,
-  startSpotifyLogin,
-} from './spotify-web.js';
+  getMusicAppById,
+  openAlbumInMusicApp,
+} from './music-apps.js';
 import {
   AI_PROVIDERS,
   generateWebAiAlbumLore,
@@ -60,25 +58,14 @@ ensureSeeded();
 
 const cache = new WebDiskCache();
 const deezer = new WebDeezerClient({ cache, useCache: true });
-const spotify = new WebSpotifyClient({ cache });
-
-const RANGE_LABELS = {
-  short: '4 semanas',
-  medium: '6 meses',
-  long: 'Geral',
-  all: 'Combinado',
-};
 
 const DAYS_OPTIONS = [90, 180, 365];
 
 const state = {
   tab: 'descobrir', // 'descobrir' | 'horizontes' | 'buscar' | 'historico' | 'artistas'
-  connected: spotify.isAuthenticated(),
-  userProfile: null,
 
   // Descobrir state
   discoverMode: 'tudo', // 'tudo' | 'essenciais' | 'lancamentos' | 'lado-b'
-  range: 'medium',
   days: 180,
   manualArtists: '',
   discoverLoading: false,
@@ -104,9 +91,6 @@ const state = {
   historyQuery: '',
 
   // Artistas & Perfil Musical state
-  artistsLoading: false,
-  artistsError: '',
-  topArtists: [],
   buildingProfile: loadWebProfileArtists().length === 0,
   pickerQuery: '',
   pickerLoading: false,
@@ -121,7 +105,8 @@ const state = {
   // Modals
   loreModalAlbum: null,
   rateModal: null, // { album, score }
-  spotifyModalOpen: false,
+  musicAppModalAlbum: null,
+  musicAppDraftLocal: true,
   settingsOpen: false,
   settingsFocusSection: '',
   settingsTestingAi: false,
@@ -153,18 +138,6 @@ function getActiveAiConfig(cfg = loadWebConfig()) {
     autoLore: Boolean(cfg.aiAutoLore),
     providerMeta: AI_PROVIDERS[provider] || AI_PROVIDERS.gemini,
   };
-}
-
-function handleSpotifyAllowlistError(err) {
-  if (!err?.isSpotifyAllowlist) return false;
-  clearWebTokens();
-  spotify.reload();
-  state.connected = false;
-  state.userProfile = null;
-  state.topArtists = [];
-  showToast(err.message);
-  render();
-  return true;
 }
 
 function escapeHtml(value) {
@@ -480,25 +453,11 @@ function getModeBadge(album) {
 
 // --- Data Actions ---
 
-async function refreshUserProfile() {
-  state.connected = spotify.isAuthenticated();
-  if (!state.connected) {
-    state.userProfile = null;
-    return;
-  }
-  try {
-    state.userProfile = await spotify.getMe();
-  } catch {
-    state.userProfile = null;
-  }
-}
-
 async function runDiscover({ force = false } = {}) {
   if (state.discoverLoading) return;
   const hasManual = Boolean(state.manualArtists.trim());
   const savedProfile = loadWebProfileArtists();
-  const hasSpotify = spotify.isAuthenticated();
-  if (!hasManual && !hasSpotify && savedProfile.length === 0) {
+  if (!hasManual && savedProfile.length === 0) {
     return;
   }
 
@@ -516,7 +475,6 @@ async function runDiscover({ force = false } = {}) {
 
     let seeds = [];
     let allKnownTopNames = [];
-    let followedArtists = [];
     let sourceLabel = '';
 
     if (hasManual) {
@@ -528,29 +486,6 @@ async function runDiscover({ force = false } = {}) {
       } else {
         sourceLabel = seeds.length === 1 ? `Foco em ${seeds[0].name}` : `Busca: ${seeds.map((s) => s.name).slice(0, 3).join(', ')}`;
       }
-    } else if (hasSpotify) {
-      state.discoverStatus = `Lendo seus top artistas no Spotify (${RANGE_LABELS[state.range]})...`;
-      render();
-
-      const [me, allTop, followed, savedKeys] = await Promise.all([
-        spotify.getMe(),
-        spotify.getTopArtists({ range: state.range, limit: 50 }),
-        spotify.getFollowedArtists({ max: 60 }),
-        spotify.getSavedAlbumKeys({ max: 400 }),
-      ]);
-
-      state.userProfile = me;
-      if (!allTop || allTop.length === 0) {
-        throw new Error('O Spotify não retornou top artistas neste período. Tente outro período ou use artistas manuais.');
-      }
-
-      seeds = mergeRatedSeeds(allTop.slice(0, 15), boostedSeeds, 6);
-      allKnownTopNames = allTop.map((a) => a.name);
-      followedArtists = followed;
-      for (const k of savedKeys) excludedAlbumKeys.add(k);
-      const extraRated = Math.max(0, seeds.length - Math.min(15, allTop.length));
-      const ratedNote = extraRated > 0 ? ` · +${extraRated} do seu perfil` : '';
-      sourceLabel = `${me.display_name || me.id} · ${RANGE_LABELS[state.range]}${ratedNote}`;
     } else {
       const baseSeeds = savedProfile.map((a, idx) => ({
         name: a.name,
@@ -568,7 +503,7 @@ async function runDiscover({ force = false } = {}) {
     const graph = await buildTasteGraph({
       seeds,
       allKnownTopNames,
-      followedArtists,
+      followedArtists: [],
       dislikedArtistNames: hasManual ? new Set() : dislikedArtistNames,
       deezer,
       onProgress: (msg) => {
@@ -590,12 +525,11 @@ async function runDiscover({ force = false } = {}) {
     if (mode === 'essenciais' || mode === 'tudo') {
       essenciais = await discoverEssenciais(graph, {
         deezer,
-        spotify: spotify.isAuthenticated() ? spotify : null,
         limit,
         excludedAlbumKeys,
         dailyImpressions,
         maxDailyAppearances: DEFAULT_MAX_DAILY_APPEARANCES,
-        resolveSpotifyLinks: spotify.isAuthenticated(),
+        resolveSpotifyLinks: false,
         onProgress: (msg) => {
           state.discoverStatus = msg;
           const statusEl = document.getElementById('discover-progress');
@@ -613,13 +547,12 @@ async function runDiscover({ force = false } = {}) {
     if (mode === 'lancamentos' || mode === 'tudo') {
       const lancamentos = await discoverLancamentos(graph, {
         deezer,
-        spotify: spotify.isAuthenticated() ? spotify : null,
         limit,
         days: state.days,
         excludedAlbumKeys,
         dailyImpressions,
         maxDailyAppearances: DEFAULT_MAX_DAILY_APPEARANCES,
-        resolveSpotifyLinks: spotify.isAuthenticated(),
+        resolveSpotifyLinks: false,
         onProgress: (msg) => {
           state.discoverStatus = msg;
           const statusEl = document.getElementById('discover-progress');
@@ -644,13 +577,12 @@ async function runDiscover({ force = false } = {}) {
 
       const ladoB = await discoverLadoB(graph, {
         deezer,
-        spotify: spotify.isAuthenticated() ? spotify : null,
         limit,
         excludedAlbumKeys: extraExcludedAlbums,
         excludedArtistIds: extraExcludedArtists,
         dailyImpressions,
         maxDailyAppearances: DEFAULT_MAX_DAILY_APPEARANCES,
-        resolveSpotifyLinks: spotify.isAuthenticated(),
+        resolveSpotifyLinks: false,
         onProgress: (msg) => {
           state.discoverStatus = msg;
           const statusEl = document.getElementById('discover-progress');
@@ -676,9 +608,7 @@ async function runDiscover({ force = false } = {}) {
       sections,
     };
   } catch (err) {
-    if (!handleSpotifyAllowlistError(err)) {
-      state.discoverError = err.message || 'Erro ao gerar recomendações.';
-    }
+    state.discoverError = err.message || 'Erro ao gerar recomendações.';
   } finally {
     state.discoverLoading = false;
     state.discoverStatus = '';
@@ -700,50 +630,21 @@ async function runHorizons() {
     const { boostedSeeds, dislikedArtistNames } = extractProfileFeedback(history.items);
     const dailyImpressions = loadWebDailyImpressions();
 
-    let userGenres = [];
-    let knownArtistNames = new Set([
+    const userGenres = [];
+    const knownArtistNames = new Set([
       ...boostedSeeds.map((a) => a.name),
       ...Array.from(dislikedArtistNames),
     ].map(normalizeText).filter(Boolean));
 
-    if (spotify.isAuthenticated()) {
-      try {
-        const [allTop, followed, savedKeys] = await Promise.all([
-          spotify.getTopArtists({ range: state.range, limit: 40 }),
-          spotify.getFollowedArtists({ max: 60 }),
-          spotify.getSavedAlbumKeys({ max: 400 }),
-        ]);
-        for (const k of savedKeys) excludedAlbumKeys.add(k);
-        for (const a of allTop) {
-          knownArtistNames.add(normalizeText(a.name));
-          if (a.genres?.length) userGenres.push(...a.genres);
-        }
-        for (const f of followed) knownArtistNames.add(normalizeText(f.name));
-
-        if (!state.territoryId && allTop.length > 0 && userGenres.length < 3) {
-          state.horizonsStatus = 'Analisando seu perfil musical para escolher oposição de gêneros...';
-          const statusEl = document.getElementById('horizons-progress');
-          if (statusEl) statusEl.textContent = state.horizonsStatus;
-          const inferred = await inferUserGenresFromSeeds(allTop.slice(0, 10), deezer, 10);
-          userGenres.push(...inferred);
-        }
-      } catch (err) {
-        if (err?.isSpotifyAllowlist) {
-          handleSpotifyAllowlistError(err);
-        }
-        // Continue with open territory discovery even if Spotify lookup hiccups
-      }
-    } else {
-      const savedProfile = loadWebProfileArtists();
-      for (const a of savedProfile) knownArtistNames.add(normalizeText(a.name));
-      const seedSample = [...savedProfile, ...boostedSeeds].slice(0, 8);
-      if (!state.territoryId && seedSample.length > 0) {
-        state.horizonsStatus = 'Analisando seu perfil musical para escolher oposição de gêneros...';
-        const statusEl = document.getElementById('horizons-progress');
-        if (statusEl) statusEl.textContent = state.horizonsStatus;
-        const inferred = await inferUserGenresFromSeeds(seedSample, deezer, 8);
-        userGenres.push(...inferred);
-      }
+    const savedProfile = loadWebProfileArtists();
+    for (const a of savedProfile) knownArtistNames.add(normalizeText(a.name));
+    const seedSample = [...savedProfile, ...boostedSeeds].slice(0, 8);
+    if (!state.territoryId && seedSample.length > 0) {
+      state.horizonsStatus = 'Analisando seu perfil musical para escolher oposição de gêneros...';
+      const statusEl = document.getElementById('horizons-progress');
+      if (statusEl) statusEl.textContent = state.horizonsStatus;
+      const inferred = await inferUserGenresFromSeeds(seedSample, deezer, 8);
+      userGenres.push(...inferred);
     }
 
     const res = await discoverHorizontes({
@@ -754,9 +655,8 @@ async function runHorizons() {
       maxDailyAppearances: DEFAULT_MAX_DAILY_APPEARANCES,
       territoryId: state.territoryId,
       deezer,
-      spotify: spotify.isAuthenticated() ? spotify : null,
       limit: 9,
-      resolveSpotifyLinks: spotify.isAuthenticated(),
+      resolveSpotifyLinks: false,
       onProgress: (msg) => {
         state.horizonsStatus = msg;
         const statusEl = document.getElementById('horizons-progress');
@@ -800,24 +700,7 @@ async function runAlbumSearch(query) {
 }
 
 async function loadTopArtistsTab() {
-  if (!spotify.isAuthenticated()) {
-    state.topArtists = [];
-    return;
-  }
-  state.artistsLoading = true;
-  state.artistsError = '';
-  render();
-  try {
-    state.topArtists = await spotify.getTopArtists({ range: state.range, limit: 24 });
-    cache.flush();
-  } catch (err) {
-    if (!handleSpotifyAllowlistError(err)) {
-      state.artistsError = err.message || 'Erro ao ler top artistas do Spotify.';
-    }
-  } finally {
-    state.artistsLoading = false;
-    render();
-  }
+  // Spotify integration removed from web app; keep no-op removal clean
 }
 
 async function ensureAlbumEnriched(album) {
@@ -860,9 +743,6 @@ async function ensureAlbumEnriched(album) {
     const details = await deezer.getAlbumDetails(target.deezerAlbumId, {
       bypassCache: hasStaleOrMissingPreview,
     });
-    const spotifyLink = spotify.isAuthenticated() && !target.spotifyExactMatch
-      ? await spotify.findAlbumUrl(target.artist, target.title)
-      : { url: target.spotifyUrl, exact: Boolean(target.spotifyExactMatch) };
     cache.flush();
     const mergedTracks = details?.tracks || target.tracks || [];
     const curatedTracks = details?.curatedTracks?.length
@@ -880,8 +760,6 @@ async function ensureAlbumEnriched(album) {
       curatedTracks,
       featuredArtists: details?.featuredArtists || target.featuredArtists || [],
       tracks: mergedTracks,
-      spotifyUrl: spotifyLink.url || target.spotifyUrl,
-      spotifyExactMatch: spotifyLink.exact,
     };
   } else if (!target.curatedTracks?.length && target.tracks?.length) {
     target = {
@@ -1020,10 +898,18 @@ function ignoreAlbumAction(album) {
   render();
 }
 
-function openAlbumOnSpotify(album) {
+function openAlbumAction(album) {
   const cfg = loadWebConfig();
-  const url = album.spotifyUrl || `https://open.spotify.com/search/${encodeURIComponent(`${album.artist} ${album.title}`)}/albums`;
-  openSpotifyUrl(url, Boolean(cfg.preferSpotifyApp));
+  if (!cfg.musicApp || !getMusicAppById(cfg.musicApp)) {
+    state.musicAppModalAlbum = album;
+    state.musicAppDraftLocal = Boolean(cfg.preferLocalApp);
+    render();
+    return;
+  }
+  openAlbumInMusicApp(album, {
+    appId: cfg.musicApp,
+    preferLocalApp: Boolean(cfg.preferLocalApp),
+  });
 }
 
 // --- Rendering ---
@@ -1076,7 +962,7 @@ function renderAlbumCard(album) {
         ${metaParts.length ? `<div class="album-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
         ${loreSnippet}
         <div class="album-actions">
-          <button class="btn btn-primary btn-sm" data-action="spotify" data-key="${escapeHtml(album.albumKey)}">Spotify</button>
+          <button class="btn btn-primary btn-sm" data-action="listen" data-key="${escapeHtml(album.albumKey)}">Ouvir</button>
           <button class="btn btn-neutral btn-sm" data-action="lore" data-key="${escapeHtml(album.albumKey)}">Lore</button>
           ${!isListened ? `
             <button class="btn ${isSaved ? 'btn-saved' : 'btn-neutral'} btn-sm" data-action="save-album" data-key="${escapeHtml(album.albumKey)}">${isSaved ? 'Salvo' : 'Salvar'}</button>
@@ -1155,8 +1041,8 @@ function renderDiscoverTab() {
     { id: 'lado-b', label: 'Lado B' },
   ];
 
-  // Clean fullscreen Musical Profile onboarding when disconnected & building profile
-  if (!state.connected && state.buildingProfile && !state.discoverData && !state.discoverLoading && !state.discoverError) {
+  // Clean fullscreen Musical Profile onboarding when building profile
+  if (state.buildingProfile && !state.discoverData && !state.discoverLoading && !state.discoverError) {
     const starterArtists = [
       'Radiohead',
       'Milo J',
@@ -1172,7 +1058,7 @@ function renderDiscoverTab() {
 
     return `
       <section class="landing-hero">
-        <span class="badge badge-ember" style="margin-bottom:14px;">100% gratuito · sem criar conta</span>
+        <span class="badge badge-ember" style="margin-bottom:14px;">100% gratuito · sem login</span>
         <h1 class="landing-title">Monte seu perfil musical em segundos</h1>
         <p class="landing-subtitle">
           Escolha artistas que você ama (ou busque um gênero) para receber álbuns inteiros sob medida sempre que voltar.
@@ -1221,7 +1107,6 @@ function renderDiscoverTab() {
           <button class="btn btn-primary btn-lg" type="button" data-action="start-profile-discover">
             ${savedProfile.length > 0 ? `Salvar perfil (${savedProfile.length}) e garimpar` : 'Salvar perfil e garimpar'}
           </button>
-          <button class="btn btn-ghost btn-lg" type="button" data-action="connect-spotify">Conectar Spotify</button>
         </div>
 
         <div class="landing-chips">
@@ -1234,7 +1119,7 @@ function renderDiscoverTab() {
     `;
   }
 
-  const manualRefineStrip = !state.connected && (state.manualArtists.trim() || savedProfile.length === 0)
+  const manualRefineStrip = state.manualArtists.trim() || savedProfile.length === 0
     ? `
       <div class="toolbar">
         <form class="manual-bar" id="manual-discover-form" style="flex:1 1 380px;">
@@ -1245,7 +1130,6 @@ function renderDiscoverTab() {
           ${savedProfile.length > 0
             ? `<button class="btn btn-neutral" type="button" data-action="use-saved-profile">Voltar ao meu perfil (${savedProfile.length})</button>`
             : `<button class="btn btn-neutral" type="button" data-action="set-tab" data-tab="artistas">Montar perfil</button>`}
-          <button class="btn btn-ghost" type="button" data-action="connect-spotify">Conectar Spotify</button>
         </div>
       </div>
     `
@@ -1312,7 +1196,7 @@ function renderDiscoverTab() {
         </p>
       </div>
       <div class="view-meta-strip">
-        ${!state.connected && savedProfile.length > 0 ? `
+        ${savedProfile.length > 0 ? `
           <button class="btn btn-neutral btn-sm" type="button" data-action="set-tab" data-tab="artistas">Editar perfil (${savedProfile.length})</button>
         ` : ''}
         <span class="badge badge-outline">${histCount} no histórico</span>
@@ -1331,13 +1215,6 @@ function renderDiscoverTab() {
         `).join('')}
       </div>
       <div class="toolbar-right">
-        ${state.connected ? `
-          <select class="select" id="range-select" aria-label="Período do Spotify">
-            ${Object.entries(RANGE_LABELS).map(([k, label]) => `
-              <option value="${k}" ${state.range === k ? 'selected' : ''}>Período: ${escapeHtml(label)}</option>
-            `).join('')}
-          </select>
-        ` : ''}
         ${state.discoverMode === 'tudo' || state.discoverMode === 'lancamentos' ? `
           <select class="select" id="days-select" aria-label="Janela de lançamentos">
             ${DAYS_OPTIONS.map((d) => `
@@ -1579,7 +1456,7 @@ function renderHistoricoTab() {
                   ${statusBadge}
                   ${item.status === 'salvo' ? `<button class="btn btn-ghost btn-sm" data-action="ignore" data-key="${escapeHtml(item.albumKey)}">Ignorar</button>` : ''}
                   <button class="btn btn-neutral btn-sm" data-action="rate" data-key="${escapeHtml(item.albumKey)}">${item.rating ? 'Editar nota' : 'Avaliar'}</button>
-                  <button class="btn btn-primary btn-sm" data-action="spotify" data-key="${escapeHtml(item.albumKey)}">Spotify</button>
+                  <button class="btn btn-primary btn-sm" data-action="listen" data-key="${escapeHtml(item.albumKey)}">Ouvir</button>
                   <button class="btn btn-ghost btn-icon" title="Remover do histórico" data-action="remove-history" data-key="${escapeHtml(item.albumKey)}">×</button>
                 </div>
               </div>
@@ -1650,56 +1527,6 @@ function renderArtistasTab() {
     </section>
   `;
 
-  let spotifySection = '';
-  if (!state.connected) {
-    spotifySection = `
-      <div class="toolbar" style="margin-bottom:0;">
-        <div>
-          <strong style="font-size:15px;color:var(--color-obsidian);">Spotify (opcional)</strong>
-          <p style="margin:3px 0 0;font-size:13px;color:var(--color-steel);">Puxa seus top artistas automaticamente para contas autorizadas no app (limite gratuito do Spotify: 5 usuários).</p>
-        </div>
-        <button class="btn btn-neutral" data-action="connect-spotify">Conectar Spotify</button>
-      </div>
-    `;
-  } else if (state.artistsLoading) {
-    spotifySection = `<div class="toolbar"><span style="font-size:14px;">Carregando seus top artistas...</span></div>`;
-  } else if (state.artistsError) {
-    spotifySection = `
-      <div class="empty-card">
-        <h3>Erro ao ler artistas do Spotify</h3>
-        <p>${escapeHtml(state.artistsError)}</p>
-        <button class="btn btn-primary" data-action="reload-artists">Tentar novamente</button>
-      </div>
-    `;
-  } else {
-    spotifySection = `
-      <section class="section-block">
-        <div class="section-head">
-          <h2 class="section-title">Seus top artistas no Spotify</h2>
-          <p class="section-sub">${escapeHtml(RANGE_LABELS[state.range])}</p>
-        </div>
-        <div class="artist-grid">
-          ${state.topArtists.map((a, idx) => {
-            const initials = escapeHtml((a.name || '?').slice(0, 2).toUpperCase());
-            const avatar = a.image
-              ? `<img class="artist-avatar" src="${escapeHtml(a.image)}" alt="${escapeHtml(a.name)}" loading="lazy" />`
-              : `<div class="artist-avatar-placeholder">${initials}</div>`;
-            return `
-              <div class="artist-card">
-                ${avatar}
-                <div class="artist-meta">
-                  <p class="artist-name">${String(idx + 1).padStart(2, '0')} · ${escapeHtml(a.name)}</p>
-                  <p class="artist-sub">${escapeHtml((a.genres || []).slice(0, 2).join(' · ') || 'Spotify')}</p>
-                </div>
-                <button class="btn btn-neutral btn-sm" data-action="discover-artist" data-artist="${escapeHtml(a.name)}">Garimpar</button>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      </section>
-    `;
-  }
-
   const ratedSection = feedback.boostedSeeds.length > 0
     ? `
       <section class="section-block">
@@ -1729,20 +1556,10 @@ function renderArtistasTab() {
         <h1 class="view-title">Seus artistas</h1>
         <p class="view-subtitle">A base musical usada para cruzar gostos e descobrir álbuns novos.</p>
       </div>
-      ${state.connected ? `
-        <div class="toolbar-right">
-          <select class="select" id="artists-range-select" aria-label="Período">
-            ${Object.entries(RANGE_LABELS).map(([k, label]) => `
-              <option value="${k}" ${state.range === k ? 'selected' : ''}>Período: ${escapeHtml(label)}</option>
-            `).join('')}
-          </select>
-        </div>
-      ` : ''}
     </div>
 
     ${savedProfileSection}
     ${ratedSection}
-    ${spotifySection}
   `;
 }
 
@@ -1869,7 +1686,10 @@ function renderLoreModal() {
             <button class="btn ${hist?.status === 'salvo' ? 'btn-ghost' : 'btn-neutral'}" data-action="save-album" data-key="${escapeHtml(album.albumKey)}">${hist?.status === 'salvo' ? 'Remover de Quero ouvir' : 'Salvar para ouvir'}</button>
           ` : ''}
           <button class="btn btn-neutral" data-action="rate" data-key="${escapeHtml(album.albumKey)}">${hist?.rating ? `Editar nota (${hist.rating}/10)` : 'Avaliar'}</button>
-          <button class="btn btn-primary" data-action="spotify" data-key="${escapeHtml(album.albumKey)}">Abrir no Spotify</button>
+          <button class="btn btn-primary" data-action="listen" data-key="${escapeHtml(album.albumKey)}">${(() => {
+            const activeApp = getMusicAppById(loadWebConfig().musicApp);
+            return activeApp ? `Ouvir no ${escapeHtml(activeApp.name)}` : 'Ouvir álbum';
+          })()}</button>
         </div>
       </div>
     </div>
@@ -1943,14 +1763,64 @@ function renderRateModal() {
   `;
 }
 
+function renderMusicAppModal() {
+  if (!state.musicAppModalAlbum) return '';
+  const album = state.musicAppModalAlbum;
+  const cfg = loadWebConfig();
+  const device = detectDevicePlatform();
+
+  return `
+    <div class="modal-backdrop" data-action="close-backdrop">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Escolher app de música">
+        <div class="modal-head">
+          <div>
+            <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Onde você ouve música?</h2>
+            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">Escolha seu app para ouvir <strong>${escapeHtml(album.title)}</strong> (${escapeHtml(album.artist)}). Você pode trocar depois em Configurações.</p>
+          </div>
+          <button class="modal-close" data-action="close-music-app-modal" aria-label="Fechar">×</button>
+        </div>
+
+        <div class="music-app-grid">
+          ${MUSIC_APPS.map((app) => {
+            const isSelected = cfg.musicApp === app.id;
+            const modeLabel = !device.isMobile && app.supportsDesktopProtocol
+              ? `App local (${device.label})`
+              : device.isMobile
+                ? 'App / Web'
+                : 'Navegador';
+            return `
+              <button class="music-app-card ${isSelected ? 'is-selected' : ''}" type="button" data-action="pick-music-app" data-app="${app.id}">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+                  <span class="music-app-name">${escapeHtml(app.name)}</span>
+                  <span class="badge ${isSelected ? 'badge-ember' : 'badge-outline'}">${escapeHtml(modeLabel)}</span>
+                </div>
+                <span class="music-app-note">${escapeHtml(app.note)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        ${device.isMobile ? `
+          <p style="margin:14px 0 0;font-size:12px;color:var(--color-fog);">No <strong>${escapeHtml(device.label)}</strong>, os links abrem pelo navegador e redirecionam para o app instalado no celular.</p>
+        ` : `
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;margin-top:14px;">
+            <input type="checkbox" id="modal-prefer-local-app" ${state.musicAppDraftLocal ? 'checked' : ''} />
+            Abrir no app instalado no ${escapeHtml(device.label)} quando compatível (Spotify, Apple Music, Deezer e TIDAL)
+          </label>
+        `}
+      </div>
+    </div>
+  `;
+}
+
 function renderSettingsModal() {
   if (!state.settingsOpen) return '';
   const cfg = loadWebConfig();
-  const redirectUri = getWebRedirectUri();
   const aiUsage = loadWebAiUsage();
   const avg = aiUsage.calls > 0 ? Math.round(aiUsage.totalTokens / aiUsage.calls) : 0;
   const daily = loadWebDailyImpressions();
   const device = detectDevicePlatform();
+  const activeApp = getMusicAppById(cfg.musicApp);
   const activeProvider = cfg.aiProvider === 'groq' ? 'groq' : 'gemini';
   const activeMeta = AI_PROVIDERS[activeProvider] || AI_PROVIDERS.gemini;
   const currentKey = activeProvider === 'groq' ? (cfg.groqApiKey || '') : (cfg.geminiApiKey || '');
@@ -1961,9 +1831,45 @@ function renderSettingsModal() {
         <div class="modal-head">
           <div>
             <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Configurações & Dados</h2>
-            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">100% gratuito — suas preferências e histórico ficam salvos só neste navegador.</p>
+            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">100% gratuito, sem login — suas preferências e histórico ficam salvos só neste navegador.</p>
           </div>
           <button class="modal-close" data-action="close-settings" aria-label="Fechar">×</button>
+        </div>
+
+        <div class="settings-group" id="settings-music-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <h3 style="margin:0;">Onde ouvir os discos</h3>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="badge badge-outline">Dispositivo: ${escapeHtml(device.label)}</span>
+              <span class="badge ${activeApp ? 'badge-ember' : 'badge-outline'}">${activeApp ? escapeHtml(activeApp.name) : 'Escolher ao ouvir'}</span>
+            </div>
+          </div>
+          <p>Ao clicar em <strong>Ouvir</strong>, abrimos o álbum no seu player favorito — no app instalado (quando disponível) ou direto no navegador.</p>
+
+          <div class="music-app-grid" style="margin-bottom:10px;">
+            ${MUSIC_APPS.map((app) => {
+              const isSelected = cfg.musicApp === app.id;
+              const modeLabel = !device.isMobile && app.supportsDesktopProtocol ? 'App local / Web' : 'Navegador / App';
+              return `
+                <button class="music-app-card ${isSelected ? 'is-selected' : ''}" type="button" data-action="set-music-app" data-app="${app.id}">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+                    <span class="music-app-name">${escapeHtml(app.name)}</span>
+                    <span class="badge ${isSelected ? 'badge-ember' : 'badge-outline'}">${escapeHtml(modeLabel)}</span>
+                  </div>
+                  <span class="music-app-note">${escapeHtml(app.note)}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          ${device.isMobile ? `
+            <p style="margin:4px 0 0;font-size:12px;color:var(--color-fog);">No <strong>${escapeHtml(device.label)}</strong>, os links web redirecionam direto para o app instalado quando suportado.</p>
+          ` : `
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;margin-top:4px;">
+              <input type="checkbox" id="settings-prefer-local-app" ${cfg.preferLocalApp ? 'checked' : ''} />
+              Abrir no app instalado no ${escapeHtml(device.label)} quando disponível (Spotify, Apple Music, Deezer e TIDAL)
+            </label>
+          `}
         </div>
 
         <div class="settings-group" id="settings-ai-section">
@@ -2000,49 +1906,6 @@ function renderSettingsModal() {
           </label>
           <p style="margin:8px 0 0;font-size:12px;color:var(--color-fog);">Consumo acumulado: <strong>${aiUsage.calls} discos · ${aiUsage.totalTokens.toLocaleString('pt-BR')} tokens</strong>${avg ? ` (~${avg}/disco)` : ''}.</p>
           ${state.settingsAiMessage ? `<p style="margin:6px 0 0;font-size:12px;color:var(--color-obsidian);">${escapeHtml(state.settingsAiMessage)}</p>` : ''}
-        </div>
-
-        <div class="settings-group">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-            <h3 style="margin:0;">Spotify & Dispositivo</h3>
-            ${state.connected
-              ? `<span class="badge badge-filled">Conectado${state.userProfile?.display_name ? `: ${escapeHtml(state.userProfile.display_name)}` : ''}</span>`
-              : '<span class="badge badge-outline">Opcional · Dispositivo: ' + escapeHtml(device.label) + '</span>'}
-          </div>
-          <p>O app funciona 100% sem Spotify usando o <strong>Perfil Musical</strong>. Por regra do Spotify, apps gratuitos aceitam até 5 contas autorizadas no modo pessoal.</p>
-
-          <div class="field-row">
-            ${state.connected
-              ? `<button class="btn btn-ghost" data-action="disconnect-spotify">Desconectar Spotify</button>`
-              : `<button class="btn btn-primary" data-action="connect-spotify">Conectar Spotify</button>`}
-          </div>
-
-          ${device.isMobile ? `
-            <p style="margin:6px 0 0;font-size:12px;color:var(--color-fog);">No <strong>${escapeHtml(device.label)}</strong>, os links abrem via <code>open.spotify.com</code> e redirecionam direto para o app do Spotify se instalado.</p>
-          ` : `
-            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;margin-top:4px;">
-              <input type="checkbox" id="settings-prefer-app" ${cfg.preferSpotifyApp ? 'checked' : ''} />
-              Abrir links direto no app do Spotify (${escapeHtml(device.label)}) via protocolo <code>spotify:</code>
-            </label>
-          `}
-
-          <details class="advanced-box">
-            <summary>Avançado: usar seu próprio app do Spotify (Client ID / Redirect URI)</summary>
-            <div style="margin-top:12px;">
-              <ol class="setup-steps">
-                <li>Abra o <strong>Spotify Developer Dashboard</strong> e crie um app ou abra o existente.</li>
-                <li>Em <strong>Settings → Redirect URIs</strong>, cole a URI abaixo (com <code>/</code> no final), clique em <strong>Add</strong> e depois em <strong>Save</strong> lá embaixo.</li>
-                <li>Para liberar amigos no seu app, adicione o nome e e-mail deles em <strong>User Management</strong> (até 5 contas).</li>
-              </ol>
-              <div class="mono-box" style="margin-bottom:10px;">${escapeHtml(redirectUri)}</div>
-              <div class="field-row" style="margin-bottom:0;">
-                <input class="input" id="settings-client-id" type="text" value="${escapeHtml(cfg.clientId || '')}" placeholder="Spotify Client ID" />
-                <button class="btn btn-neutral" data-action="copy-redirect">Copiar URI</button>
-                <a class="btn btn-ghost" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Dashboard ↗</a>
-                <button class="btn btn-primary" data-action="save-connect-spotify">Salvar & Conectar</button>
-              </div>
-            </div>
-          </details>
         </div>
 
         <div class="settings-group" style="margin-bottom:0;">
@@ -2083,25 +1946,11 @@ function render() {
   else if (state.tab === 'historico') viewHtml = renderHistoricoTab();
   else if (state.tab === 'artistas') viewHtml = renderArtistasTab();
 
-  const topbarActions = state.connected
-    ? `
-      <div class="topbar-actions">
-        <button class="btn btn-neutral btn-pill-cta btn-sm topbar-user-btn" data-action="open-settings" title="Configurações e conta">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span>${escapeHtml(state.userProfile?.display_name || 'Conta')}</span>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-          </svg>
-        </button>
-      </div>
-    `
-    : `
-      <div class="topbar-actions">
-        <button class="btn btn-ghost btn-pill-cta btn-sm" data-action="open-settings">Configurações</button>
-        <button class="btn btn-primary btn-pill-cta btn-sm" data-action="connect-spotify">Conectar Spotify</button>
-      </div>
-    `;
+  const topbarActions = `
+    <div class="topbar-actions">
+      <button class="btn btn-ghost btn-pill-cta btn-sm" data-action="open-settings">Configurações</button>
+    </div>
+  `;
 
   root.innerHTML = `
     <header class="topbar">
@@ -2134,6 +1983,7 @@ function render() {
 
     ${renderLoreModal()}
     ${renderRateModal()}
+    ${renderMusicAppModal()}
     ${renderSettingsModal()}
 
     ${state.toast ? `
@@ -2231,27 +2081,11 @@ function bindDomEvents() {
     });
   }
 
-  const rangeSelect = document.getElementById('range-select');
-  if (rangeSelect) {
-    rangeSelect.addEventListener('change', (e) => {
-      state.range = e.target.value;
-      runDiscover({ force: true });
-    });
-  }
-
   const daysSelect = document.getElementById('days-select');
   if (daysSelect) {
     daysSelect.addEventListener('change', (e) => {
       state.days = Number(e.target.value) || 180;
       runDiscover({ force: true });
-    });
-  }
-
-  const artistsRange = document.getElementById('artists-range-select');
-  if (artistsRange) {
-    artistsRange.addEventListener('change', (e) => {
-      state.range = e.target.value;
-      loadTopArtistsTab();
     });
   }
 
@@ -2268,18 +2102,18 @@ function bindDomEvents() {
     });
   }
 
-  const preferAppEl = document.getElementById('settings-prefer-app');
-  if (preferAppEl) {
-    preferAppEl.addEventListener('change', (e) => {
-      saveWebConfig({ preferSpotifyApp: Boolean(e.target.checked) });
-      showToast('Preferência de abertura salva.');
+  const modalPreferLocalEl = document.getElementById('modal-prefer-local-app');
+  if (modalPreferLocalEl) {
+    modalPreferLocalEl.addEventListener('change', (e) => {
+      state.musicAppDraftLocal = Boolean(e.target.checked);
     });
   }
 
-  const clientIdEl = document.getElementById('settings-client-id');
-  if (clientIdEl) {
-    clientIdEl.addEventListener('change', (e) => {
-      saveWebConfig({ clientId: e.target.value.trim() });
+  const preferLocalEl = document.getElementById('settings-prefer-local-app');
+  if (preferLocalEl) {
+    preferLocalEl.addEventListener('change', (e) => {
+      saveWebConfig({ preferLocalApp: Boolean(e.target.checked) });
+      showToast('Preferência de abertura salva.');
     });
   }
 
@@ -2334,7 +2168,7 @@ document.addEventListener('click', async (e) => {
     stopAudioPreview();
     state.loreModalAlbum = null;
     state.rateModal = null;
-    state.spotifyModalOpen = false;
+    state.musicAppModalAlbum = null;
     state.settingsOpen = false;
     render();
     return;
@@ -2350,12 +2184,10 @@ document.addEventListener('click', async (e) => {
     const nextTab = target.dataset.tab;
     state.tab = nextTab;
     render();
-    if (nextTab === 'descobrir' && !state.discoverData && !state.discoverLoading && (state.connected || loadWebProfileArtists().length > 0)) {
+    if (nextTab === 'descobrir' && !state.discoverData && !state.discoverLoading && loadWebProfileArtists().length > 0) {
       runDiscover();
     } else if (nextTab === 'horizontes' && !state.horizonsData && !state.horizonsLoading) {
       runHorizons();
-    } else if (nextTab === 'artistas' && state.connected && state.topArtists.length === 0 && !state.artistsLoading) {
-      loadTopArtistsTab();
     }
     return;
   }
@@ -2465,14 +2297,40 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'reload-artists') {
-    loadTopArtistsTab();
+  if (action === 'listen') {
+    const album = findAlbumByKey(target.dataset.key);
+    if (album) openAlbumAction(album);
     return;
   }
 
-  if (action === 'spotify') {
-    const album = findAlbumByKey(target.dataset.key);
-    if (album) openAlbumOnSpotify(album);
+  if (action === 'close-music-app-modal') {
+    state.musicAppModalAlbum = null;
+    render();
+    return;
+  }
+
+  if (action === 'pick-music-app') {
+    const appId = target.dataset.app || 'spotify';
+    const album = state.musicAppModalAlbum;
+    const modalCheckbox = document.getElementById('modal-prefer-local-app');
+    const preferLocalApp = modalCheckbox ? Boolean(modalCheckbox.checked) : state.musicAppDraftLocal;
+    saveWebConfig({ musicApp: appId, preferLocalApp });
+    state.musicAppModalAlbum = null;
+    const chosen = getMusicAppById(appId);
+    render();
+    if (album && chosen) {
+      openAlbumInMusicApp(album, { appId: chosen.id, preferLocalApp });
+      showToast(`App de música salvo: ${chosen.name}`);
+    }
+    return;
+  }
+
+  if (action === 'set-music-app') {
+    const appId = target.dataset.app || 'spotify';
+    saveWebConfig({ musicApp: appId });
+    const chosen = getMusicAppById(appId);
+    if (chosen) showToast(`App padrão atualizado: ${chosen.name}`);
+    render();
     return;
   }
 
@@ -2585,12 +2443,6 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'close-spotify-modal') {
-    state.spotifyModalOpen = false;
-    render();
-    return;
-  }
-
   if (action === 'generate-ai-lore') {
     const album = findAlbumByKey(target.dataset.key);
     const aiCfg = getActiveAiConfig();
@@ -2629,53 +2481,6 @@ document.addEventListener('click', async (e) => {
     render();
     const el = document.getElementById('settings-ai-section');
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    return;
-  }
-
-  if (action === 'connect-spotify') {
-    const cfg = loadWebConfig();
-    try {
-      await startSpotifyLogin(cfg.clientId);
-    } catch (err) {
-      showToast(err.message || 'Erro ao iniciar login no Spotify.');
-      state.settingsOpen = true;
-      render();
-    }
-    return;
-  }
-
-  if (action === 'save-connect-spotify') {
-    const settingsInput = document.getElementById('settings-client-id');
-    const clientId = (settingsInput?.value || loadWebConfig().clientId || '').trim();
-    if (clientId) saveWebConfig({ clientId });
-    try {
-      await startSpotifyLogin(clientId);
-    } catch (err) {
-      showToast(err.message || 'Erro ao iniciar login no Spotify.');
-      render();
-    }
-    return;
-  }
-
-  if (action === 'disconnect-spotify') {
-    clearWebTokens();
-    spotify.reload();
-    state.connected = false;
-    state.userProfile = null;
-    state.topArtists = [];
-    showToast('Spotify desconectado.');
-    render();
-    return;
-  }
-
-  if (action === 'copy-redirect') {
-    const uri = getWebRedirectUri();
-    try {
-      await navigator.clipboard.writeText(uri);
-      showToast('Redirect URI copiada!');
-    } catch {
-      showToast(uri);
-    }
     return;
   }
 
@@ -2791,10 +2596,10 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
-    if (state.loreModalAlbum || state.settingsOpen || state.spotifyModalOpen) {
+    if (state.loreModalAlbum || state.settingsOpen || state.musicAppModalAlbum) {
       stopAudioPreview();
       state.loreModalAlbum = null;
-      state.spotifyModalOpen = false;
+      state.musicAppModalAlbum = null;
       state.settingsOpen = false;
       render();
     }
@@ -2802,22 +2607,25 @@ document.addEventListener('keydown', (e) => {
 });
 
 async function bootstrap() {
-  const cb = await handleSpotifyCallbackIfPresent();
-  if (cb.handled && cb.connected) {
-    saveWebConfig({ spotifyConnectedOnce: true });
-  }
-  await refreshUserProfile();
-  render();
-
-  if (cb.handled) {
-    if (cb.connected) {
-      showToast(`Spotify conectado${state.userProfile?.display_name ? ` como ${state.userProfile.display_name}` : ''}!`);
-    } else if (cb.error) {
-      showToast(cb.error);
+  if (loadWebProfileArtists().length === 0) {
+    const history = loadWebHistory();
+    const feedback = extractProfileFeedback(history.items);
+    if (feedback.boostedSeeds.length > 0) {
+      saveWebProfileArtists(
+        feedback.boostedSeeds.slice(0, 8).map((s) => ({
+          id: null,
+          name: s.name,
+          image: '',
+          fans: 0,
+        }))
+      );
+      state.buildingProfile = false;
     }
   }
 
-  if (state.connected || loadWebProfileArtists().length > 0) {
+  render();
+
+  if (loadWebProfileArtists().length > 0) {
     runDiscover();
   }
 }

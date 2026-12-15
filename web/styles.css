@@ -1202,6 +1202,41 @@ img {
   color: var(--color-graphite);
 }
 
+.music-app-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.music-app-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid var(--color-cloud);
+  background: var(--color-subtle);
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.music-app-card:hover {
+  border-color: var(--color-obsidian);
+  background: var(--color-snow);
+}
+
+.music-app-card strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-obsidian);
+}
+
+.music-app-card span {
+  font-size: 12px;
+  color: var(--color-fog);
+}
+
 .lore-ai-bar {
   margin-top: 14px;
   padding-top: 12px;
@@ -1570,7 +1605,8 @@ img {
 
 @media (max-width: 640px) {
   .album-grid,
-  .artist-grid {
+  .artist-grid,
+  .music-app-grid {
     grid-template-columns: 1fr;
   }
 

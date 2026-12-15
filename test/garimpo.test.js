@@ -778,55 +778,101 @@ test('daily impressions rotate fresh albums on consecutive searches, cap at 5x/d
   }
 });
 
-test('web version stays in sync with package.json and web/seed-data.js contains migrated history without secrets', async () => {
+test('web version stays in sync with package.json and web/seed-data.js stays clean without secrets', async () => {
   const { readFileSync } = await import('node:fs');
   const { APP_VERSION: WEB_VERSION } = await import('../web/version.js');
-  const { DEFAULT_SPOTIFY_CLIENT_ID, SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
+  const { SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '2.0.0');
-  assert.ok(DEFAULT_SPOTIFY_CLIENT_ID.length >= 16);
+  assert.equal(WEB_VERSION, '2.1.0');
   assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 0);
   assert.equal(SEED_AI_USAGE.calls || 0, 0);
 
   const seedSource = readFileSync(new URL('../web/seed-data.js', import.meta.url), 'utf8');
   assert.equal(/AIza[0-9A-Za-z_-]{20,}/.test(seedSource), false);
+  assert.equal(seedSource.includes('DEFAULT_SPOTIFY_CLIENT_ID'), false);
   assert.equal(seedSource.includes('accessToken'), false);
   assert.equal(seedSource.includes('refreshToken'), false);
   assert.equal(seedSource.includes('geminiApiKey'), false);
   assert.equal(seedSource.includes('groqApiKey'), false);
 });
 
-test('web Spotify helpers normalize Redirect URI and construct valid PKCE authorize URLs', async () => {
-  const { getWebRedirectUri, buildSpotifyAuthUrl, SPOTIFY_SCOPES } = await import('../web/spotify-web.js');
+test('music-apps exposes 6 streaming apps and resolves desktop local URIs vs web fallback', async () => {
+  const { MUSIC_APPS, getMusicAppById, resolveAlbumListenTarget } = await import('../web/music-apps.js');
 
-  assert.equal(
-    getWebRedirectUri({ origin: 'https://leomaiadesign.github.io', pathname: '/garimpo' }),
-    'https://leomaiadesign.github.io/garimpo/'
+  assert.deepEqual(
+    MUSIC_APPS.map((a) => a.id),
+    ['spotify', 'apple', 'youtube_music', 'deezer', 'tidal', 'amazon']
   );
-  assert.equal(
-    getWebRedirectUri({ origin: 'https://leomaiadesign.github.io', pathname: '/garimpo/' }),
-    'https://leomaiadesign.github.io/garimpo/'
-  );
-  assert.equal(
-    getWebRedirectUri({ origin: 'https://leomaiadesign.github.io', pathname: '/garimpo/index.html' }),
-    'https://leomaiadesign.github.io/garimpo/'
-  );
+  assert.equal(getMusicAppById('apple')?.name, 'Apple Music');
+  assert.equal(getMusicAppById('unknown'), null);
 
-  const authUrl = new URL(
-    buildSpotifyAuthUrl({
-      clientId: '32ac42cd2c324ebb85cb675b7df48379',
-      redirectUri: 'https://leomaiadesign.github.io/garimpo/',
-      state: 'abc123',
-      challenge: 'xyz789',
-    })
-  );
-  assert.equal(authUrl.origin, 'https://accounts.spotify.com');
-  assert.equal(authUrl.pathname, '/authorize');
-  assert.equal(authUrl.searchParams.get('client_id'), '32ac42cd2c324ebb85cb675b7df48379');
-  assert.equal(authUrl.searchParams.get('redirect_uri'), 'https://leomaiadesign.github.io/garimpo/');
-  assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
-  assert.equal(authUrl.searchParams.get('scope'), SPOTIFY_SCOPES.join(' '));
+  const album = {
+    title: 'In Rainbows',
+    artist: 'Radiohead',
+    url: 'https://www.deezer.com/album/302127',
+    deezerAlbumId: 302127,
+  };
+
+  // Desktop + local preference: apps with native URI scheme open locally
+  const macSpotify = resolveAlbumListenTarget(album, {
+    appId: 'spotify',
+    preferLocalApp: true,
+    device: { os: 'macos', isMobile: false, label: 'Mac' },
+  });
+  assert.equal(macSpotify.mode, 'app');
+  assert.equal(macSpotify.url, 'spotify:search:Radiohead%20In%20Rainbows');
+
+  const macApple = resolveAlbumListenTarget(album, {
+    appId: 'apple',
+    preferLocalApp: true,
+    device: { os: 'macos', isMobile: false, label: 'Mac' },
+  });
+  assert.equal(macApple.mode, 'app');
+  assert.equal(macApple.url.startsWith('music://music.apple.com/search?term='), true);
+
+  const macDeezer = resolveAlbumListenTarget(album, {
+    appId: 'deezer',
+    preferLocalApp: true,
+    device: { os: 'macos', isMobile: false, label: 'Mac' },
+  });
+  assert.equal(macDeezer.mode, 'app');
+  assert.equal(macDeezer.url, 'deezer://www.deezer.com/album/302127');
+
+  // YouTube Music never uses local URI scheme, even on desktop
+  const macYtMusic = resolveAlbumListenTarget(album, {
+    appId: 'youtube_music',
+    preferLocalApp: true,
+    device: { os: 'macos', isMobile: false, label: 'Mac' },
+  });
+  assert.equal(macYtMusic.mode, 'web');
+  assert.equal(macYtMusic.url.startsWith('https://music.youtube.com/search?q='), true);
+
+  // Desktop with preferLocalApp disabled -> uses browser https URL
+  const macSpotifyWeb = resolveAlbumListenTarget(album, {
+    appId: 'spotify',
+    preferLocalApp: false,
+    device: { os: 'macos', isMobile: false, label: 'Mac' },
+  });
+  assert.equal(macSpotifyWeb.mode, 'web');
+  assert.equal(macSpotifyWeb.url.startsWith('https://open.spotify.com/search/'), true);
+
+  // Mobile always opens https Universal Link so OS redirects to installed app safely
+  const iosApple = resolveAlbumListenTarget(album, {
+    appId: 'apple',
+    preferLocalApp: true,
+    device: { os: 'ios', isMobile: true, label: 'iPhone / iPad' },
+  });
+  assert.equal(iosApple.mode, 'web');
+  assert.equal(iosApple.url.startsWith('https://music.apple.com/search?term='), true);
+
+  const iosDeezer = resolveAlbumListenTarget(album, {
+    appId: 'deezer',
+    preferLocalApp: true,
+    device: { os: 'ios', isMobile: true, label: 'iPhone / iPad' },
+  });
+  assert.equal(iosDeezer.mode, 'web');
+  assert.equal(iosDeezer.url, 'https://www.deezer.com/album/302127');
 });
 
 test('saved "salvo" watchlist albums stay neutral until rated and are excluded from discovery duplicates', () => {
@@ -912,7 +958,7 @@ test('TERRITORIES holds 14 worlds and expandArtistsOrGenres expands genres along
 });
 
 test('detectDevicePlatform distinguishes iPhone, iPad, Android, Mac, Windows, and Linux', async () => {
-  const { detectDevicePlatform } = await import('../web/spotify-web.js');
+  const { detectDevicePlatform } = await import('../web/music-apps.js');
 
   assert.deepEqual(
     detectDevicePlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 5),
