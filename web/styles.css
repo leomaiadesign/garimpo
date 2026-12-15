@@ -1204,37 +1204,65 @@ img {
 
 .music-app-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-  margin-bottom: 16px;
+  margin-bottom: 0;
 }
 
 .music-app-card {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 14px 16px;
-  border-radius: 18px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px 12px;
+  border-radius: 20px;
   border: 1px solid var(--color-cloud);
   background: var(--color-subtle);
-  text-align: left;
+  text-align: center;
+  cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .music-app-card:hover {
+  border-color: var(--color-iron);
+  background: var(--color-snow);
+}
+
+.music-app-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--color-snow);
+  border: 1px solid var(--color-cloud);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-obsidian);
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.music-app-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.music-app-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-obsidian);
+  line-height: 1.2;
+}
+
+.music-app-card.is-selected {
   border-color: var(--color-obsidian);
   background: var(--color-snow);
 }
 
-.music-app-card strong {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-obsidian);
-}
-
-.music-app-card span {
-  font-size: 12px;
-  color: var(--color-fog);
+.music-app-card.is-selected .music-app-icon {
+  background: var(--color-obsidian);
+  border-color: var(--color-obsidian);
+  color: var(--color-snow);
 }
 
 .lore-ai-bar {
@@ -1605,9 +1633,12 @@ img {
 
 @media (max-width: 640px) {
   .album-grid,
-  .artist-grid,
-  .music-app-grid {
+  .artist-grid {
     grid-template-columns: 1fr;
+  }
+
+  .music-app-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .page {

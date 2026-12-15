@@ -784,7 +784,7 @@ test('web version stays in sync with package.json and web/seed-data.js stays cle
   const { SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '2.1.0');
+  assert.equal(WEB_VERSION, '2.1.1');
   assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 0);
   assert.equal(SEED_AI_USAGE.calls || 0, 0);
 
@@ -803,6 +803,10 @@ test('music-apps exposes 6 streaming apps and resolves desktop local URIs vs web
   assert.deepEqual(
     MUSIC_APPS.map((a) => a.id),
     ['spotify', 'apple', 'youtube_music', 'deezer', 'tidal', 'amazon']
+  );
+  assert.equal(
+    MUSIC_APPS.every((a) => typeof a.iconSvg === 'string' && a.iconSvg.includes('<svg')),
+    true
   );
   assert.equal(getMusicAppById('apple')?.name, 'Apple Music');
   assert.equal(getMusicAppById('unknown'), null);

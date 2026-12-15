@@ -23,7 +23,6 @@ import {
 import { WebDeezerClient } from './deezer-web.js';
 import {
   MUSIC_APPS,
-  detectDevicePlatform,
   getMusicAppById,
   openAlbumInMusicApp,
 } from './music-apps.js';
@@ -106,7 +105,6 @@ const state = {
   loreModalAlbum: null,
   rateModal: null, // { album, score }
   musicAppModalAlbum: null,
-  musicAppDraftLocal: true,
   settingsOpen: false,
   settingsFocusSection: '',
   settingsTestingAi: false,
@@ -902,13 +900,12 @@ function openAlbumAction(album) {
   const cfg = loadWebConfig();
   if (!cfg.musicApp || !getMusicAppById(cfg.musicApp)) {
     state.musicAppModalAlbum = album;
-    state.musicAppDraftLocal = Boolean(cfg.preferLocalApp);
     render();
     return;
   }
   openAlbumInMusicApp(album, {
     appId: cfg.musicApp,
-    preferLocalApp: Boolean(cfg.preferLocalApp),
+    preferLocalApp: true,
   });
 }
 
@@ -920,9 +917,7 @@ function renderAlbumCard(album) {
   const badge = getModeBadge(album);
   const lore = state.loreByKey.get(album.albumKey);
   const metaParts = [
-    album.year,
     album.genres?.[0],
-    album.nbTracks ? `${album.nbTracks} faixas` : '',
     formatDuration(album.duration),
   ].filter(Boolean);
 
@@ -1029,9 +1024,6 @@ function renderArtistPickerResultsHtml() {
 }
 
 function renderDiscoverTab() {
-  const daily = loadWebDailyImpressions();
-  const seenToday = Object.keys(daily.albums || {}).length;
-  const histCount = Object.keys(loadWebHistory().items).length;
   const savedProfile = loadWebProfileArtists();
 
   const modes = [
@@ -1058,10 +1050,9 @@ function renderDiscoverTab() {
 
     return `
       <section class="landing-hero">
-        <span class="badge badge-ember" style="margin-bottom:14px;">100% gratuito · sem login</span>
-        <h1 class="landing-title">Monte seu perfil musical em segundos</h1>
+        <h1 class="landing-title">Monte seu perfil musical</h1>
         <p class="landing-subtitle">
-          Escolha artistas que você ama (ou busque um gênero) para receber álbuns inteiros sob medida sempre que voltar.
+          Escolha alguns artistas que você curte para descobrir álbuns inteiros.
         </p>
 
         <div class="profile-builder">
@@ -1070,7 +1061,7 @@ function renderDiscoverTab() {
               class="input landing-input"
               id="artist-picker-input"
               type="search"
-              placeholder="Buscar artista para adicionar ao perfil (ex: Radiohead, Milo J, Don Toliver)..."
+              placeholder="Buscar artista..."
               value="${escapeHtml(state.pickerQuery)}"
               autocomplete="off"
             />
@@ -1092,7 +1083,7 @@ function renderDiscoverTab() {
 
           ${savedProfile.length < 5 ? `
             <div class="starter-row">
-              <span class="starter-label">Sugestões para começar:</span>
+              <span class="starter-label">Sugestões:</span>
               <div class="selected-artists">
                 ${starterArtists.map((name) => {
                   const active = savedSet.has(normalizeText(name));
@@ -1110,7 +1101,7 @@ function renderDiscoverTab() {
         </div>
 
         <div class="landing-chips">
-          <span style="font-size:12px;color:var(--color-fog);align-self:center;">Ou explorar por gênero:</span>
+          <span style="font-size:12px;color:var(--color-fog);align-self:center;">Ou explore:</span>
           ${quickGenres.map((seed) => `
             <button class="seg-btn" type="button" data-action="quick-seed" data-seed="${escapeHtml(seed)}">${escapeHtml(seed)}</button>
           `).join('')}
@@ -1195,13 +1186,11 @@ function renderDiscoverTab() {
             : 'Álbuns inteiros filtrados pelo seu histórico, com rotação diária de novidades.'}
         </p>
       </div>
-      <div class="view-meta-strip">
-        ${savedProfile.length > 0 ? `
+      ${savedProfile.length > 0 ? `
+        <div class="view-meta-strip">
           <button class="btn btn-neutral btn-sm" type="button" data-action="set-tab" data-tab="artistas">Editar perfil (${savedProfile.length})</button>
-        ` : ''}
-        <span class="badge badge-outline">${histCount} no histórico</span>
-        <span class="badge badge-subtle">${seenToday} vistos hoje</span>
-      </div>
+        </div>
+      ` : ''}
     </div>
 
     ${manualRefineStrip}
@@ -1269,11 +1258,8 @@ function renderHorizontesTab() {
         <p class="view-subtitle">
           ${activeTerr
             ? `${escapeHtml(activeTerr.name)} — ${escapeHtml(activeTerr.description)}`
-            : 'Mundos sonoros e emocionais opostos ao que você já escuta, para descobrir sensações novas.'}
+            : 'Descubra mundos sonoros fora da sua bolha.'}
         </p>
-      </div>
-      <div class="view-meta-strip">
-        <span class="badge badge-ember">${activeTerr ? escapeHtml(activeTerr.shortName) : 'Opostos ao seu gosto'}</span>
       </div>
     </div>
 
@@ -1319,8 +1305,8 @@ function renderBuscarTab() {
   } else {
     bodyHtml = `
       <div class="empty-card">
-        <h3>Busque qualquer disco que você ouviu</h3>
-        <p>Encontre álbuns fora do garimpo (como Milo J, Beach House ou qualquer outro), dê nota de 1 a 10 e alimente seu perfil musical.</p>
+        <h3>Busque qualquer disco</h3>
+        <p>Pesquise um álbum que você ouviu para avaliar e atualizar seu perfil.</p>
       </div>
     `;
   }
@@ -1329,13 +1315,13 @@ function renderBuscarTab() {
     <div class="view-header">
       <div>
         <h1 class="view-title">Buscar & Avaliar</h1>
-        <p class="view-subtitle">Encontre qualquer álbum ou EP para ler a lore, ouvir prévias ou avaliar de 1 a 10.</p>
+        <p class="view-subtitle">Encontre qualquer álbum para ouvir prévias ou dar nota.</p>
       </div>
     </div>
 
     <div class="toolbar">
       <form class="manual-bar" id="album-search-form" style="width:100%;">
-        <input class="input" id="album-search-input" type="search" placeholder="Digite o nome do álbum ou artista (ex: Milo J 111)..." value="${escapeHtml(state.searchQuery)}" />
+        <input class="input" id="album-search-input" type="search" placeholder="Nome do álbum ou artista..." value="${escapeHtml(state.searchQuery)}" />
         <button class="btn btn-primary" type="submit" ${state.searchLoading ? 'disabled' : ''}>Buscar álbum</button>
       </form>
     </div>
@@ -1383,7 +1369,7 @@ function renderHistoricoTab() {
     ? `
       <div class="empty-card">
         <h3>Nenhum álbum salvo em Quero ouvir</h3>
-        <p>Clique em <strong>Salvar</strong> em qualquer cartão de disco em Descobrir, Horizontes ou Buscar para guardar aqui os álbuns que você quer ouvir depois.</p>
+        <p>Clique em <strong>Salvar</strong> em qualquer álbum para guardar aqui.</p>
       </div>
     `
     : `
@@ -1397,7 +1383,7 @@ function renderHistoricoTab() {
     <div class="view-header">
       <div>
         <h1 class="view-title">Seu histórico</h1>
-        <p class="view-subtitle">Seus discos salvos, ouvidos e ignorados — suas melhores notas guiam as próximas buscas.</p>
+        <p class="view-subtitle">Discos salvos, ouvidos e ignorados.</p>
       </div>
     </div>
 
@@ -1476,7 +1462,7 @@ function renderArtistasTab() {
       <div class="section-head">
         <div>
           <h2 class="section-title">Seu Perfil Musical</h2>
-          <p class="section-sub">Salvo localmente no seu navegador — funciona para todos sem limite de contas</p>
+          <p class="section-sub">Artistas que guiam suas recomendações</p>
         </div>
         ${savedProfile.length > 0 ? `
           <button class="btn btn-primary btn-sm" data-action="use-saved-profile">Garimpar com este perfil</button>
@@ -1490,7 +1476,7 @@ function renderArtistasTab() {
             id="artist-picker-input"
             type="search"
             style="width:100%;"
-            placeholder="Adicionar artista ao perfil (ex: Radiohead, Milo J, Don Toliver)..."
+            placeholder="Adicionar artista..."
             value="${escapeHtml(state.pickerQuery)}"
             autocomplete="off"
           />
@@ -1531,8 +1517,7 @@ function renderArtistasTab() {
     ? `
       <section class="section-block">
         <div class="section-head">
-          <h2 class="section-title">Adicionados pelo seu perfil</h2>
-          <p class="section-sub">Artistas promovidos automaticamente pelas suas avaliações positivas</p>
+          <h2 class="section-title">Promovidos pelas suas notas</h2>
         </div>
         <div class="artist-grid">
           ${feedback.boostedSeeds.map((s) => `
@@ -1622,11 +1607,11 @@ function renderLoreModal() {
           ${!isLoading && !isAi ? `
             <div class="lore-ai-bar">
               <span>${lore?.lang === 'en'
-                ? 'Resumo da Wikipedia em inglês · gere uma análise em português com IA gratuita.'
-                : 'Resumo automático da Wikipedia/catálogo · quer aprofundar no significado do disco?'}</span>
+                ? 'Resumo em inglês · traduzir e aprofundar com IA?'
+                : 'Quer uma análise mais profunda?'}</span>
               ${aiCfg.hasKey
-                ? `<button class="btn btn-neutral btn-sm" data-action="generate-ai-lore" data-key="${escapeHtml(album.albumKey)}" ${isAiGenerating ? 'disabled' : ''}>${isAiGenerating ? 'Gerando com IA...' : `Resumir com ${aiCfg.providerMeta.shortName}`}</button>`
-                : `<button class="btn btn-neutral btn-sm" data-action="open-ai-setup">Ativar resumo com IA (grátis)</button>`}
+                ? `<button class="btn btn-neutral btn-sm" data-action="generate-ai-lore" data-key="${escapeHtml(album.albumKey)}" ${isAiGenerating ? 'disabled' : ''}>${isAiGenerating ? 'Gerando...' : `Gerar com ${aiCfg.providerMeta.shortName}`}</button>`
+                : `<button class="btn btn-neutral btn-sm" data-action="open-ai-setup">Ativar IA grátis</button>`}
             </div>
           ` : ''}
         </div>
@@ -1641,7 +1626,7 @@ function renderLoreModal() {
           <div style="margin-bottom:20px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
               <strong style="font-size:13px;color:var(--color-obsidian);">Mais curtidas do álbum</strong>
-              <span class="badge badge-subtle">Top 3 · prévias 30s</span>
+              <span class="badge badge-subtle">Prévias 30s</span>
             </div>
             <div class="tracks-list">
               ${topPreviews.map((t, idx) => {
@@ -1659,7 +1644,6 @@ function renderLoreModal() {
                     <span class="track-row-info" style="min-width:0;">
                       <span style="color:var(--color-fog);">${String(idx + 1).padStart(2, '0')}</span>
                       <span>${escapeHtml(t.title)}</span>
-                      ${idx === 0 && t.rank > 0 ? '<span class="badge badge-subtle">Destaque</span>' : ''}
                     </span>
                     <div class="track-row-controls">
                       ${isPlaying ? `<span class="track-timer">${formatPreviewTime(state.previewCurrentTime)} / ${formatPreviewTime(duration)}</span>` : ''}
@@ -1765,9 +1749,7 @@ function renderRateModal() {
 
 function renderMusicAppModal() {
   if (!state.musicAppModalAlbum) return '';
-  const album = state.musicAppModalAlbum;
   const cfg = loadWebConfig();
-  const device = detectDevicePlatform();
 
   return `
     <div class="modal-backdrop" data-action="close-backdrop">
@@ -1775,7 +1757,7 @@ function renderMusicAppModal() {
         <div class="modal-head">
           <div>
             <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Onde você ouve música?</h2>
-            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">Escolha seu app para ouvir <strong>${escapeHtml(album.title)}</strong> (${escapeHtml(album.artist)}). Você pode trocar depois em Configurações.</p>
+            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">Você pode trocar depois em Configurações.</p>
           </div>
           <button class="modal-close" data-action="close-music-app-modal" aria-label="Fechar">×</button>
         </div>
@@ -1783,31 +1765,14 @@ function renderMusicAppModal() {
         <div class="music-app-grid">
           ${MUSIC_APPS.map((app) => {
             const isSelected = cfg.musicApp === app.id;
-            const modeLabel = !device.isMobile && app.supportsDesktopProtocol
-              ? `App local (${device.label})`
-              : device.isMobile
-                ? 'App / Web'
-                : 'Navegador';
             return `
               <button class="music-app-card ${isSelected ? 'is-selected' : ''}" type="button" data-action="pick-music-app" data-app="${app.id}">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
-                  <span class="music-app-name">${escapeHtml(app.name)}</span>
-                  <span class="badge ${isSelected ? 'badge-ember' : 'badge-outline'}">${escapeHtml(modeLabel)}</span>
-                </div>
-                <span class="music-app-note">${escapeHtml(app.note)}</span>
+                <span class="music-app-icon">${app.iconSvg}</span>
+                <span class="music-app-name">${escapeHtml(app.name)}</span>
               </button>
             `;
           }).join('')}
         </div>
-
-        ${device.isMobile ? `
-          <p style="margin:14px 0 0;font-size:12px;color:var(--color-fog);">No <strong>${escapeHtml(device.label)}</strong>, os links abrem pelo navegador e redirecionam para o app instalado no celular.</p>
-        ` : `
-          <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;margin-top:14px;">
-            <input type="checkbox" id="modal-prefer-local-app" ${state.musicAppDraftLocal ? 'checked' : ''} />
-            Abrir no app instalado no ${escapeHtml(device.label)} quando compatível (Spotify, Apple Music, Deezer e TIDAL)
-          </label>
-        `}
       </div>
     </div>
   `;
@@ -1818,9 +1783,6 @@ function renderSettingsModal() {
   const cfg = loadWebConfig();
   const aiUsage = loadWebAiUsage();
   const avg = aiUsage.calls > 0 ? Math.round(aiUsage.totalTokens / aiUsage.calls) : 0;
-  const daily = loadWebDailyImpressions();
-  const device = detectDevicePlatform();
-  const activeApp = getMusicAppById(cfg.musicApp);
   const activeProvider = cfg.aiProvider === 'groq' ? 'groq' : 'gemini';
   const activeMeta = AI_PROVIDERS[activeProvider] || AI_PROVIDERS.gemini;
   const currentKey = activeProvider === 'groq' ? (cfg.groqApiKey || '') : (cfg.geminiApiKey || '');
@@ -1830,71 +1792,46 @@ function renderSettingsModal() {
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="Configurações">
         <div class="modal-head">
           <div>
-            <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Configurações & Dados</h2>
-            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">100% gratuito, sem login — suas preferências e histórico ficam salvos só neste navegador.</p>
+            <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Configurações</h2>
           </div>
           <button class="modal-close" data-action="close-settings" aria-label="Fechar">×</button>
         </div>
 
         <div class="settings-group" id="settings-music-section">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-            <h3 style="margin:0;">Onde ouvir os discos</h3>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span class="badge badge-outline">Dispositivo: ${escapeHtml(device.label)}</span>
-              <span class="badge ${activeApp ? 'badge-ember' : 'badge-outline'}">${activeApp ? escapeHtml(activeApp.name) : 'Escolher ao ouvir'}</span>
-            </div>
-          </div>
-          <p>Ao clicar em <strong>Ouvir</strong>, abrimos o álbum no seu player favorito — no app instalado (quando disponível) ou direto no navegador.</p>
-
-          <div class="music-app-grid" style="margin-bottom:10px;">
+          <h3 style="margin:0 0 12px;">Onde ouvir</h3>
+          <div class="music-app-grid">
             ${MUSIC_APPS.map((app) => {
               const isSelected = cfg.musicApp === app.id;
-              const modeLabel = !device.isMobile && app.supportsDesktopProtocol ? 'App local / Web' : 'Navegador / App';
               return `
                 <button class="music-app-card ${isSelected ? 'is-selected' : ''}" type="button" data-action="set-music-app" data-app="${app.id}">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
-                    <span class="music-app-name">${escapeHtml(app.name)}</span>
-                    <span class="badge ${isSelected ? 'badge-ember' : 'badge-outline'}">${escapeHtml(modeLabel)}</span>
-                  </div>
-                  <span class="music-app-note">${escapeHtml(app.note)}</span>
+                  <span class="music-app-icon">${app.iconSvg}</span>
+                  <span class="music-app-name">${escapeHtml(app.name)}</span>
                 </button>
               `;
             }).join('')}
           </div>
-
-          ${device.isMobile ? `
-            <p style="margin:4px 0 0;font-size:12px;color:var(--color-fog);">No <strong>${escapeHtml(device.label)}</strong>, os links web redirecionam direto para o app instalado quando suportado.</p>
-          ` : `
-            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;margin-top:4px;">
-              <input type="checkbox" id="settings-prefer-local-app" ${cfg.preferLocalApp ? 'checked' : ''} />
-              Abrir no app instalado no ${escapeHtml(device.label)} quando disponível (Spotify, Apple Music, Deezer e TIDAL)
-            </label>
-          `}
         </div>
 
         <div class="settings-group" id="settings-ai-section">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-            <h3 style="margin:0;">Lore com IA gratuita (opcional)</h3>
-            <span class="badge ${currentKey ? 'badge-ember' : 'badge-outline'}">${currentKey ? `${activeMeta.shortName} ativo` : 'Grátis · sem servidor'}</span>
+            <h3 style="margin:0;">Lore com IA (opcional)</h3>
+            ${currentKey ? `<span class="badge badge-ember">${escapeHtml(activeMeta.shortName)} ativo</span>` : ''}
           </div>
 
-          <div class="segmented" style="margin-bottom:12px;">
+          <div class="segmented" style="margin-bottom:10px;">
             ${Object.values(AI_PROVIDERS).map((p) => `
               <button class="seg-btn ${activeProvider === p.id ? 'is-active' : ''}" type="button" data-action="set-ai-provider" data-provider="${p.id}">
-                ${escapeHtml(p.name)} · ${escapeHtml(p.badge)}
+                ${escapeHtml(p.name)}
               </button>
             `).join('')}
           </div>
 
-          <ol class="setup-steps">
-            <li>Abra o <a href="${escapeHtml(activeMeta.keyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--color-obsidian);font-weight:600;">${escapeHtml(activeMeta.keyLabel)} ↗</a> (login com sua conta Google/GitHub).</li>
-            <li>Clique em <strong>Create API Key</strong> (plano gratuito) e copie a chave gerada.</li>
-            <li>Cole abaixo e clique em <strong>Testar & Salvar</strong> — sua chave nunca sai do seu navegador.</li>
-          </ol>
+          <p style="margin:0 0 10px;font-size:13px;color:var(--color-steel);">
+            Cole sua chave gratuita do <a href="${escapeHtml(activeMeta.keyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--color-obsidian);font-weight:600;">${escapeHtml(activeMeta.keyLabel)} ↗</a> — fica salva só neste navegador.
+          </p>
 
           <div class="field-row">
             <input class="input" id="settings-ai-key" type="password" value="${escapeHtml(currentKey)}" placeholder="${escapeHtml(activeMeta.placeholder)}" />
-            <a class="btn btn-ghost" href="${escapeHtml(activeMeta.keyUrl)}" target="_blank" rel="noopener noreferrer">Criar chave grátis ↗</a>
             <button class="btn btn-primary" data-action="test-ai-key" ${state.settingsTestingAi ? 'disabled' : ''}>
               ${state.settingsTestingAi ? 'Testando...' : 'Testar & Salvar'}
             </button>
@@ -1902,22 +1839,21 @@ function renderSettingsModal() {
 
           <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--color-graphite);cursor:pointer;margin-top:4px;">
             <input type="checkbox" id="settings-ai-auto" ${cfg.aiAutoLore ? 'checked' : ''} />
-            Gerar resumo com IA automaticamente ao abrir a ficha (desmarcado = só ao clicar no botão)
+            Gerar automaticamente ao abrir a ficha
           </label>
-          <p style="margin:8px 0 0;font-size:12px;color:var(--color-fog);">Consumo acumulado: <strong>${aiUsage.calls} discos · ${aiUsage.totalTokens.toLocaleString('pt-BR')} tokens</strong>${avg ? ` (~${avg}/disco)` : ''}.</p>
+          ${aiUsage.calls > 0 ? `<p style="margin:8px 0 0;font-size:12px;color:var(--color-fog);">Consumo: <strong>${aiUsage.calls} discos · ${aiUsage.totalTokens.toLocaleString('pt-BR')} tokens</strong>${avg ? ` (~${avg}/disco)` : ''}.</p>` : ''}
           ${state.settingsAiMessage ? `<p style="margin:6px 0 0;font-size:12px;color:var(--color-obsidian);">${escapeHtml(state.settingsAiMessage)}</p>` : ''}
         </div>
 
         <div class="settings-group" style="margin-bottom:0;">
-          <h3>Backup & Cache local</h3>
-          <p>Cache ativo: ${cache.size()} entradas · Rotação de hoje: ${Object.keys(daily.albums || {}).length} discos.</p>
+          <h3 style="margin:0 0 12px;">Dados & Backup</h3>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <button class="btn btn-primary btn-sm" data-action="export-backup">Exportar backup JSON</button>
+            <button class="btn btn-primary btn-sm" data-action="export-backup">Exportar JSON</button>
             <label class="btn btn-neutral btn-sm" style="margin:0;">
               Importar JSON
               <input type="file" id="import-backup-input" accept="application/json,.json" hidden />
             </label>
-            <button class="btn btn-neutral btn-sm" data-action="reset-rotation">Resetar rotação de hoje</button>
+            <button class="btn btn-neutral btn-sm" data-action="reset-rotation">Resetar dia</button>
             <button class="btn btn-neutral btn-sm" data-action="clear-cache">Limpar cache</button>
             <button class="btn btn-ghost btn-sm" data-action="clear-history">Zerar histórico</button>
           </div>
@@ -1977,8 +1913,8 @@ function render() {
     </main>
 
     <footer class="footer">
-      <span>${APP_NAME} v${APP_VERSION} · dados salvos localmente no seu navegador</span>
-      <span>GitHub Pages</span>
+      <span>${APP_NAME} v${APP_VERSION}</span>
+      <span>Dados salvos no navegador</span>
     </footer>
 
     ${renderLoreModal()}
@@ -2099,21 +2035,6 @@ function bindDomEvents() {
         el.focus();
         el.setSelectionRange(el.value.length, el.value.length);
       }
-    });
-  }
-
-  const modalPreferLocalEl = document.getElementById('modal-prefer-local-app');
-  if (modalPreferLocalEl) {
-    modalPreferLocalEl.addEventListener('change', (e) => {
-      state.musicAppDraftLocal = Boolean(e.target.checked);
-    });
-  }
-
-  const preferLocalEl = document.getElementById('settings-prefer-local-app');
-  if (preferLocalEl) {
-    preferLocalEl.addEventListener('change', (e) => {
-      saveWebConfig({ preferLocalApp: Boolean(e.target.checked) });
-      showToast('Preferência de abertura salva.');
     });
   }
 
@@ -2312,14 +2233,12 @@ document.addEventListener('click', async (e) => {
   if (action === 'pick-music-app') {
     const appId = target.dataset.app || 'spotify';
     const album = state.musicAppModalAlbum;
-    const modalCheckbox = document.getElementById('modal-prefer-local-app');
-    const preferLocalApp = modalCheckbox ? Boolean(modalCheckbox.checked) : state.musicAppDraftLocal;
-    saveWebConfig({ musicApp: appId, preferLocalApp });
+    saveWebConfig({ musicApp: appId, preferLocalApp: true });
     state.musicAppModalAlbum = null;
     const chosen = getMusicAppById(appId);
     render();
     if (album && chosen) {
-      openAlbumInMusicApp(album, { appId: chosen.id, preferLocalApp });
+      openAlbumInMusicApp(album, { appId: chosen.id, preferLocalApp: true });
       showToast(`App de música salvo: ${chosen.name}`);
     }
     return;
@@ -2327,7 +2246,7 @@ document.addEventListener('click', async (e) => {
 
   if (action === 'set-music-app') {
     const appId = target.dataset.app || 'spotify';
-    saveWebConfig({ musicApp: appId });
+    saveWebConfig({ musicApp: appId, preferLocalApp: true });
     const chosen = getMusicAppById(appId);
     if (chosen) showToast(`App padrão atualizado: ${chosen.name}`);
     render();

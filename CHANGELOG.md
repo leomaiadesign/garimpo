@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.1 — 2026-12-15
+- **Seletor visual de plataformas em grade (`web/music-apps.js` + `web/styles.css`):**
+  - Substituídos os cartões cheios de texto técnico e checkboxes por uma grade minimalista de ícones + nomes para **Spotify**, **Apple Music**, **YouTube Music**, **Deezer**, **TIDAL** e **Amazon Music**.
+  - Abertura automática entre app instalado no desktop e navegador (ou redirecionamento mobile), sem exigir escolha técnica do usuário.
+- **Interface mais enxuta em todas as abas (`web/app.js`):**
+  - Removidos selos redundantes (`100% gratuito · sem login`, contadores no cabeçalho de *Descobrir*, badge lateral em *Horizontes*, *Destaque* na faixa 01, linha de ano repetida nos cartões e telemetria de cache/tokens visível sem uso) e textos simplificados em **Configurações**, **Histórico**, **Buscar**, **Artistas** e **Ficha do disco**.
+
 ## 2.1.0 — 2026-12-15
 - **Sem login do Spotify — 100% agnóstico de streaming (`web/music-apps.js`):**
   - Removido completamente o login OAuth/PKCE do Spotify no app web (inclusive o limite de 5 contas do modo desenvolvedor). Qualquer pessoa abre o link e já monta seu **Perfil Musical** na hora, sem conta.
