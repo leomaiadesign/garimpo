@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.3 — 2026-12-15
+- **Barras de pesquisa reais & auditoria tipográfica (`web/styles.css`, `web/app.js`):**
+  - Unificadas todas as 5 barras de pesquisa do app (Mural inicial, Filtro em *Descobrir*, *Buscar & Avaliar*, Filtro em *Histórico* e *Artistas*) com o componente `.search-field`: formato pílula, ícone de lupa à esquerda, destaque de foco, remoção de botões nativos inconsistentes e botão limpar (`×`) consistente.
+  - Eliminadas linhas viúvas e palavras solteiras em títulos, subtítulos, cards vazios e modais com `text-wrap: balance` / `pretty`, ajuste de largura máxima no subtítulo da home e `&nbsp;` nos pares finais de palavras.
+
 ## 2.3.2 — 2026-12-15
 - **Documentação, metadados e organização no GitHub:**
   - Adicionado arquivo `LICENSE` (MIT) para detecção automática no repositório.

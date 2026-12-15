@@ -3,7 +3,7 @@
 Aplicação web e CLI para descobrir **novos álbuns inteiros** fora do piloto automático dos algoritmos — **100% gratuita, sem login e rodando direto no navegador**.
 
 [![Acessar app](https://img.shields.io/badge/Acessar_app-GitHub_Pages-09090b?style=flat-square)](https://leomaiadesign.github.io/garimpo/)
-[![Versão](https://img.shields.io/badge/versão-2.3.2-ff5a00?style=flat-square)](./CHANGELOG.md)
+[![Versão](https://img.shields.io/badge/versão-2.3.3-ff5a00?style=flat-square)](./CHANGELOG.md)
 [![Licença MIT](https://img.shields.io/badge/licença-MIT-52525b?style=flat-square)](./LICENSE)
 [![Zero dependências](https://img.shields.io/badge/dependências-0-ececee?style=flat-square)](#como-rodar-localmente)
 

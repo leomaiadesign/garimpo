@@ -748,12 +748,15 @@ img {
 .manual-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   flex: 1 1 380px;
 }
 
-.manual-bar .input {
-  flex: 1 1 240px;
+.manual-bar .btn {
+  min-height: 42px;
+  border-radius: var(--radius-pill);
+  padding: 9px 20px;
 }
 
 /* Stats Row */
@@ -1833,41 +1836,107 @@ img {
   font-size: 15px;
   color: var(--color-steel);
   margin: 0 auto;
-  max-width: 520px;
+  max-width: 580px;
 }
 
 .wall-search-wrap {
-  max-width: 480px;
-  margin: 22px auto 36px;
-  position: relative;
+  max-width: 520px;
+  margin: 24px auto 36px;
 }
 
-.wall-search-wrap .input {
+/* Unified Search Field */
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.search-field input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.search-field-icon {
+  position: absolute;
+  left: 15px;
+  width: 17px;
+  height: 17px;
+  color: var(--color-fog);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.16s ease;
+}
+
+.search-field-icon svg {
   width: 100%;
-  padding-right: 44px;
+  height: 100%;
+}
+
+.search-field:focus-within .search-field-icon {
+  color: var(--color-obsidian);
+}
+
+.search-field .input {
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 40px 9px 42px;
+  border: 1.5px solid var(--color-mist);
   border-radius: var(--radius-pill);
   background: var(--color-snow);
+  color: var(--color-obsidian);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
+.search-field .input::placeholder {
+  color: var(--color-fog);
+}
+
+.search-field .input:hover {
+  border-color: var(--color-ash);
+}
+
+.search-field .input:focus {
+  border-color: var(--color-obsidian);
+  box-shadow: 0 0 0 3px rgba(9, 9, 11, 0.08);
+}
+
+.search-field.is-hero .input {
+  min-height: 50px;
+  padding: 12px 46px 12px 48px;
+  font-size: 15px;
+}
+
+.search-field.is-hero .search-field-icon {
+  left: 18px;
+  width: 18px;
+  height: 18px;
+}
+
+.search-clear-btn,
 .wall-search-clear {
   position: absolute;
-  right: 8px;
+  right: 9px;
   top: 50%;
   transform: translateY(-50%);
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   border: none;
-  background: var(--color-subtle);
+  background: var(--color-paper);
   color: var(--color-steel);
-  font-size: 16px;
-  display: flex;
+  font-size: 15px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 0.16s ease, color 0.16s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
+.search-clear-btn:hover,
 .wall-search-clear:hover {
   background: var(--color-cloud);
   color: var(--color-obsidian);
@@ -2253,6 +2322,34 @@ img {
 
 .setup-avatar {
   border-color: var(--color-paper);
+}
+
+/* Typographic Widow & Orphan Prevention */
+h1,
+h2,
+h3,
+.view-title,
+.section-title,
+.album-title,
+.rate-album-title,
+.onboarding-header h1,
+.setup-loading-screen h2,
+.onboarding-header p,
+.empty-card p,
+.setup-loading-screen p,
+.rate-quote,
+.rate-impact p {
+  text-wrap: balance;
+}
+
+p,
+.view-subtitle,
+.section-sub,
+.album-reason,
+.album-lore-snippet,
+.lore-box p,
+.settings-group p {
+  text-wrap: pretty;
 }
 
 @media (prefers-reduced-motion: reduce) {

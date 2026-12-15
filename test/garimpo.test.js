@@ -784,7 +784,7 @@ test('web version stays in sync with package.json and web/seed-data.js stays cle
   const { SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '2.3.2');
+  assert.equal(WEB_VERSION, '2.3.3');
   assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 0);
   assert.equal(SEED_AI_USAGE.calls || 0, 0);
 

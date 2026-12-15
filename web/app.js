@@ -144,6 +144,8 @@ let pickerDebounceTimer = null;
 let wallSearchDebounceTimer = null;
 let lastRenderedViewKey = '';
 
+const SEARCH_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+
 function getActiveAiConfig(cfg = loadWebConfig()) {
   const provider = cfg.aiProvider === 'groq' ? 'groq' : 'gemini';
   const apiKey = provider === 'groq' ? cfg.groqApiKey || '' : cfg.geminiApiKey || '';
@@ -1461,23 +1463,26 @@ function renderDiscoverTab() {
             <span>${APP_NAME}</span>
           </div>
           <h1>Escolha artistas que você curte</h1>
-          <p>Clique nos que você gosta — novos parecidos aparecem automaticamente.</p>
+          <p>Clique nos que você gosta e novos parecidos aparecem na&nbsp;hora.</p>
         </div>
 
         <div class="wall-search-wrap">
           <form id="wall-search-form">
-            <input
-              class="input"
-              id="wall-search-input"
-              type="search"
-              placeholder="Buscar artista..."
-              value="${escapeHtml(state.wallSearchQuery)}"
-              autocomplete="off"
-            />
+            <div class="search-field is-hero">
+              <span class="search-field-icon">${SEARCH_ICON_SVG}</span>
+              <input
+                class="input"
+                id="wall-search-input"
+                type="search"
+                placeholder="Buscar artista para adicionar..."
+                value="${escapeHtml(state.wallSearchQuery)}"
+                autocomplete="off"
+              />
+              ${hasSearch
+                ? `<button class="search-clear-btn" id="wall-search-clear" type="button" data-action="clear-wall-search" aria-label="Limpar busca">×</button>`
+                : ''}
+            </div>
           </form>
-          ${hasSearch
-            ? `<button class="wall-search-clear" id="wall-search-clear" type="button" data-action="clear-wall-search" aria-label="Limpar busca">×</button>`
-            : ''}
         </div>
 
         <div class="artist-wall" id="artist-wall-grid">
@@ -1503,7 +1508,10 @@ function renderDiscoverTab() {
     ? `
       <div class="toolbar">
         <form class="manual-bar" id="manual-discover-form" style="flex:1 1 380px;">
-          <input class="input" id="manual-artists-input" type="text" placeholder="Pesquise outro artista ou gênero..." value="${escapeHtml(state.manualArtists)}" />
+          <div class="search-field">
+            <span class="search-field-icon">${SEARCH_ICON_SVG}</span>
+            <input class="input" id="manual-artists-input" type="search" placeholder="Pesquisar outro artista ou gênero..." value="${escapeHtml(state.manualArtists)}" />
+          </div>
           <button class="btn btn-primary" type="submit">Garimpar</button>
         </form>
         <div class="toolbar-right">
@@ -1545,7 +1553,7 @@ function renderDiscoverTab() {
                 <p class="section-sub">${escapeHtml(sec.subtitle)}</p>
               </div>
               <div class="empty-card">
-                <p style="margin-bottom:0;">Nenhum álbum encontrado com os filtros atuais. Tente ampliar o período ou os dias.</p>
+                <p style="margin-bottom:0;">Nenhum álbum encontrado com os filtros atuais. Tente ampliar a janela de&nbsp;dias.</p>
               </div>
             </section>
           `;
@@ -1572,7 +1580,7 @@ function renderDiscoverTab() {
         <p class="view-subtitle">
           ${state.discoverData
             ? `${escapeHtml(state.discoverData.sourceLabel || '')} · ${escapeHtml(state.discoverData.seeds.slice(0, 5).join(', '))}${state.discoverData.seeds.length > 5 ? ` +${state.discoverData.seeds.length - 5}` : ''}`
-            : 'Álbuns inteiros filtrados pelo seu histórico, com rotação diária de novidades.'}
+            : 'Álbuns inteiros filtrados pelo seu histórico, com rotação diária de&nbsp;novidades.'}
         </p>
       </div>
       ${savedProfile.length > 0 ? `
@@ -1647,7 +1655,7 @@ function renderHorizontesTab() {
         <p class="view-subtitle">
           ${activeTerr
             ? `${escapeHtml(activeTerr.name)} — ${escapeHtml(activeTerr.description)}`
-            : 'Descubra mundos sonoros fora da sua bolha.'}
+            : 'Descubra mundos sonoros fora da sua&nbsp;bolha.'}
         </p>
       </div>
     </div>
@@ -1688,14 +1696,14 @@ function renderBuscarTab() {
     bodyHtml = `
       <div class="empty-card">
         <h3>Nenhum álbum encontrado</h3>
-        <p>Tente incluir o nome do artista junto com um trecho do título do disco.</p>
+        <p>Tente incluir o nome do artista junto com o título do&nbsp;disco.</p>
       </div>
     `;
   } else {
     bodyHtml = `
       <div class="empty-card">
         <h3>Busque qualquer disco</h3>
-        <p>Pesquise um álbum que você ouviu para avaliar e atualizar seu perfil.</p>
+        <p>Pesquise um álbum que você ouviu para avaliar e atualizar seu&nbsp;perfil.</p>
       </div>
     `;
   }
@@ -1704,14 +1712,20 @@ function renderBuscarTab() {
     <div class="view-header">
       <div>
         <h1 class="view-title">Buscar & Avaliar</h1>
-        <p class="view-subtitle">Encontre qualquer álbum para ouvir prévias ou dar nota.</p>
+        <p class="view-subtitle">Encontre qualquer álbum para ouvir prévias ou dar&nbsp;nota.</p>
       </div>
     </div>
 
     <div class="toolbar">
       <form class="manual-bar" id="album-search-form" style="width:100%;">
-        <input class="input" id="album-search-input" type="search" placeholder="Nome do álbum ou artista..." value="${escapeHtml(state.searchQuery)}" />
-        <button class="btn btn-primary" type="submit" ${state.searchLoading ? 'disabled' : ''}>Buscar álbum</button>
+        <div class="search-field is-hero">
+          <span class="search-field-icon">${SEARCH_ICON_SVG}</span>
+          <input class="input" id="album-search-input" type="search" placeholder="Buscar álbum ou artista..." value="${escapeHtml(state.searchQuery)}" />
+          ${state.searchQuery.trim()
+            ? `<button class="search-clear-btn" id="album-search-clear" type="button" data-action="clear-album-search" aria-label="Limpar busca">×</button>`
+            : ''}
+        </div>
+        <button class="btn btn-primary" type="submit" style="min-height:50px;" ${state.searchLoading ? 'disabled' : ''}>Buscar álbum</button>
       </form>
     </div>
 
@@ -1758,13 +1772,13 @@ function renderHistoricoTab() {
     ? `
       <div class="empty-card">
         <h3>Nenhum álbum salvo em Quero ouvir</h3>
-        <p>Clique em <strong>Salvar</strong> em qualquer álbum para guardar aqui.</p>
+        <p>Clique em <strong>Salvar</strong> em qualquer álbum para guardar&nbsp;aqui.</p>
       </div>
     `
     : `
       <div class="empty-card">
         <h3>Nenhum álbum nesse filtro</h3>
-        <p>Ajuste a busca ou explore novos álbuns em Descobrir e Horizontes.</p>
+        <p>Ajuste a busca ou explore novos álbuns em Descobrir e&nbsp;Horizontes.</p>
       </div>
     `;
 
@@ -1772,7 +1786,7 @@ function renderHistoricoTab() {
     <div class="view-header">
       <div>
         <h1 class="view-title">Seu histórico</h1>
-        <p class="view-subtitle">Discos salvos, ouvidos e ignorados.</p>
+        <p class="view-subtitle">Discos salvos, ouvidos e&nbsp;ignorados.</p>
       </div>
     </div>
 
@@ -1799,8 +1813,14 @@ function renderHistoricoTab() {
           </button>
         `).join('')}
       </div>
-      <div class="toolbar-right" style="flex:1 1 240px;justify-content:flex-end;">
-        <input class="input" id="history-filter-input" type="search" placeholder="Filtrar por disco ou artista..." value="${escapeHtml(state.historyQuery)}" style="min-width:220px;" />
+      <div class="toolbar-right" style="flex:1 1 260px;justify-content:flex-end;">
+        <div class="search-field" style="min-width:240px;max-width:340px;">
+          <span class="search-field-icon">${SEARCH_ICON_SVG}</span>
+          <input class="input" id="history-filter-input" type="search" placeholder="Filtrar disco ou artista..." value="${escapeHtml(state.historyQuery)}" />
+          ${state.historyQuery.trim()
+            ? `<button class="search-clear-btn" id="history-search-clear" type="button" data-action="clear-history-search" aria-label="Limpar filtro">×</button>`
+            : ''}
+        </div>
       </div>
     </div>
 
@@ -1865,15 +1885,20 @@ function renderArtistasTab() {
 
       <div class="toolbar" style="flex-direction:column;align-items:stretch;gap:12px;">
         <form class="picker-form" id="artist-picker-form" style="width:100%;">
-          <input
-            class="input"
-            id="artist-picker-input"
-            type="search"
-            style="width:100%;"
-            placeholder="Adicionar artista..."
-            value="${escapeHtml(state.pickerQuery)}"
-            autocomplete="off"
-          />
+          <div class="search-field">
+            <span class="search-field-icon">${SEARCH_ICON_SVG}</span>
+            <input
+              class="input"
+              id="artist-picker-input"
+              type="search"
+              placeholder="Buscar artista para adicionar ao perfil..."
+              value="${escapeHtml(state.pickerQuery)}"
+              autocomplete="off"
+            />
+            ${state.pickerQuery.trim()
+              ? `<button class="search-clear-btn" id="artist-picker-clear" type="button" data-action="clear-artist-picker" aria-label="Limpar busca">×</button>`
+              : ''}
+          </div>
         </form>
         <div id="artist-picker-results">${renderArtistPickerResultsHtml()}</div>
       </div>
@@ -1881,7 +1906,7 @@ function renderArtistasTab() {
       ${savedProfile.length === 0 ? `
         <div class="empty-card">
           <h3>Nenhum artista salvo no perfil ainda</h3>
-          <p>Adicione seus artistas favoritos acima para receber recomendações personalizadas sempre que abrir o site.</p>
+          <p>Adicione seus artistas favoritos acima para personalizar suas&nbsp;descobertas.</p>
         </div>
       ` : `
         <div class="artist-grid">
@@ -1941,7 +1966,7 @@ function renderArtistasTab() {
     <div class="view-header">
       <div>
         <h1 class="view-title">Seus artistas</h1>
-        <p class="view-subtitle">A base musical usada para cruzar gostos e descobrir álbuns novos.</p>
+        <p class="view-subtitle">A base musical usada para descobrir álbuns&nbsp;novos.</p>
       </div>
     </div>
 
@@ -2009,8 +2034,8 @@ function renderLoreModal() {
           ${!isLoading && !isAi ? `
             <div class="lore-ai-bar">
               <span>${lore?.lang === 'en'
-                ? 'Resumo em inglês · traduzir e aprofundar com IA?'
-                : 'Quer uma análise mais profunda?'}</span>
+                ? 'Resumo em inglês · aprofundar em português com&nbsp;IA?'
+                : 'Quer uma análise mais&nbsp;profunda?'}</span>
               ${aiCfg.hasKey
                 ? `<button class="btn btn-neutral btn-sm" data-action="generate-ai-lore" data-key="${escapeHtml(album.albumKey)}" ${isAiGenerating ? 'disabled' : ''}>${isAiGenerating ? 'Gerando...' : `Gerar com ${aiCfg.providerMeta.shortName}`}</button>`
                 : `<button class="btn btn-neutral btn-sm" data-action="open-ai-setup">Ativar IA grátis</button>`}
@@ -2159,7 +2184,7 @@ function renderMusicAppModal() {
         <div class="modal-head">
           <div>
             <h2 style="margin:0;font-size:24px;font-weight:600;color:var(--color-obsidian);">Onde você ouve música?</h2>
-            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">Você pode trocar depois em Configurações.</p>
+            <p style="margin:4px 0 0;font-size:13px;color:var(--color-fog);">Você pode trocar depois em&nbsp;Configurações.</p>
           </div>
           <button class="modal-close" data-action="close-music-app-modal" aria-label="Fechar">×</button>
         </div>
@@ -2229,7 +2254,7 @@ function renderSettingsModal() {
           </div>
 
           <p style="margin:0 0 10px;font-size:13px;color:var(--color-steel);">
-            Cole sua chave gratuita do <a href="${escapeHtml(activeMeta.keyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--color-obsidian);font-weight:600;">${escapeHtml(activeMeta.keyLabel)} ↗</a> — fica salva só neste navegador.
+            Cole sua chave gratuita do <a href="${escapeHtml(activeMeta.keyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--color-obsidian);font-weight:600;">${escapeHtml(activeMeta.keyLabel)} ↗</a> — salva só neste&nbsp;navegador.
           </p>
 
           <div class="field-row">
@@ -2373,7 +2398,7 @@ function bindDomEvents() {
       if (wallSearchDebounceTimer) window.clearTimeout(wallSearchDebounceTimer);
 
       const gridEl = document.getElementById('artist-wall-grid');
-      const wrapEl = wallSearchInput.closest('.wall-search-wrap');
+      const wrapEl = wallSearchInput.closest('.search-field');
       const moreRow = document.querySelector('.wall-more-row');
       const existingClear = document.getElementById('wall-search-clear');
 
@@ -2388,7 +2413,7 @@ function bindDomEvents() {
 
       if (!existingClear && wrapEl) {
         const clearBtn = document.createElement('button');
-        clearBtn.className = 'wall-search-clear';
+        clearBtn.className = 'search-clear-btn';
         clearBtn.id = 'wall-search-clear';
         clearBtn.type = 'button';
         clearBtn.dataset.action = 'clear-wall-search';
@@ -2442,11 +2467,24 @@ function bindDomEvents() {
       if (pickerDebounceTimer) window.clearTimeout(pickerDebounceTimer);
 
       const resultsEl = document.getElementById('artist-picker-results');
+      const fieldEl = pickerInput.closest('.search-field');
+      const existingPickerClear = document.getElementById('artist-picker-clear');
       if (!val.trim()) {
         state.pickerLoading = false;
         state.pickerResults = [];
+        if (existingPickerClear) existingPickerClear.remove();
         if (resultsEl) resultsEl.innerHTML = '';
         return;
+      }
+      if (!existingPickerClear && fieldEl) {
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'search-clear-btn';
+        clearBtn.id = 'artist-picker-clear';
+        clearBtn.type = 'button';
+        clearBtn.dataset.action = 'clear-artist-picker';
+        clearBtn.setAttribute('aria-label', 'Limpar busca');
+        clearBtn.textContent = '×';
+        fieldEl.appendChild(clearBtn);
       }
 
       state.pickerLoading = true;
@@ -2493,6 +2531,28 @@ function bindDomEvents() {
       e.preventDefault();
       const input = document.getElementById('album-search-input');
       runAlbumSearch(input?.value || '');
+    });
+  }
+
+  const albumSearchInput = document.getElementById('album-search-input');
+  if (albumSearchInput) {
+    albumSearchInput.addEventListener('input', (e) => {
+      const val = e.target.value;
+      state.searchQuery = val;
+      const fieldEl = albumSearchInput.closest('.search-field');
+      const existingClear = document.getElementById('album-search-clear');
+      if (!val.trim()) {
+        if (existingClear) existingClear.remove();
+      } else if (!existingClear && fieldEl) {
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'search-clear-btn';
+        clearBtn.id = 'album-search-clear';
+        clearBtn.type = 'button';
+        clearBtn.dataset.action = 'clear-album-search';
+        clearBtn.setAttribute('aria-label', 'Limpar busca');
+        clearBtn.textContent = '×';
+        fieldEl.appendChild(clearBtn);
+      }
     });
   }
 
@@ -2677,6 +2737,34 @@ document.addEventListener('click', async (e) => {
     state.wallSearchLoading = false;
     render();
     const el = document.getElementById('wall-search-input');
+    if (el) el.focus();
+    return;
+  }
+
+  if (action === 'clear-album-search') {
+    state.searchQuery = '';
+    state.searchResults = [];
+    state.searchSearchedOnce = false;
+    render();
+    const el = document.getElementById('album-search-input');
+    if (el) el.focus();
+    return;
+  }
+
+  if (action === 'clear-history-search') {
+    state.historyQuery = '';
+    render();
+    const el = document.getElementById('history-filter-input');
+    if (el) el.focus();
+    return;
+  }
+
+  if (action === 'clear-artist-picker') {
+    state.pickerQuery = '';
+    state.pickerResults = [];
+    state.pickerLoading = false;
+    render();
+    const el = document.getElementById('artist-picker-input');
     if (el) el.focus();
     return;
   }
