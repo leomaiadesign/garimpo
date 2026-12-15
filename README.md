@@ -6,7 +6,7 @@ Aplicação web (GitHub Pages) e CLI para descobrir **novos álbuns inteiros** a
 
 ## Recursos
 
-- **Perfil Musical salvo em segundos (para todos):** adicione seus artistas favoritos na tela inicial (ou em **Artistas**) com busca instantânea — fica salvo no seu navegador e já abre direto em recomendações personalizadas (`Tudo`, `Essenciais`, `Lançamentos`, `Lado B`), evoluindo com suas notas sem precisar logar em nenhum serviço.
+- **Mural visual de artistas + expansão automática:** na primeira visita, escolha artistas clicando nas fotos (com 24 nomes diversos + busca no topo); a cada escolha, novos artistas parecidos aparecem automaticamente logo ao lado para enriquecer o seu **Perfil Musical**, seguido de uma tela de preparo das primeiras recomendações (`Tudo`, `Essenciais`, `Lançamentos`, `Lado B`).
 - **Escolha onde ouvir (6 apps suportados):** ao clicar em **Ouvir** pela primeira vez (ou em **Configurações**), escolha entre **Spotify**, **Apple Music**, **YouTube Music**, **Deezer**, **TIDAL** ou **Amazon Music**. No Mac/Windows/Linux, apps com suporte abrem direto no programa instalado (ou via navegador quando preferir).
 - **Horizontes:** detecta seus gêneros habituais e recomenda álbuns marcantes de **14 mundos sonoros opostos** (Cena Latina, MPB & Psicodelia, Jazz Noturno, Dream Pop/Trip-Hop, Art Rock/Folk, Eletrônica Emocional, Japão & Ásia, África & Saara, Soul Profundo, Jazz Rap, Indie Europeu, Dub & Reggae, Neoclássico/Piano e Pós-Punk/New Wave).
 - **Buscar & Avaliar (1–10):** pesquise qualquer álbum ou EP ouvido fora do app, dê nota de 1 a 10 (notas altas entram no seu perfil musical e notas baixas aplicam sinal negativo).

@@ -341,7 +341,7 @@ export class DeezerClient {
   }
 
   async getRelatedArtists(artistId, limit = 25) {
-    const cacheKey = `deezer:related:${artistId}:${limit}`;
+    const cacheKey = `deezer:related:v2:${artistId}:${limit}`;
     if (this.cache) {
       const cached = this.cache.get(cacheKey);
       if (cached !== undefined) return cached;
@@ -356,6 +356,7 @@ export class DeezerClient {
       const list = (data?.data || []).map((a) => ({
         id: a.id,
         name: a.name,
+        image: a.picture_medium || a.picture_big || a.picture || '',
         nb_fan: a.nb_fan || 0,
         nb_album: a.nb_album || 0,
       }));

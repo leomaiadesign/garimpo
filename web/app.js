@@ -27,6 +27,11 @@ import {
   openAlbumInMusicApp,
 } from './music-apps.js';
 import {
+  STARTER_ARTISTS,
+  artistImageUrl,
+  mergeExpandedArtists,
+} from './onboarding-artists.js';
+import {
   AI_PROVIDERS,
   generateWebAiAlbumLore,
   getWebAlbumLore,
@@ -91,6 +96,13 @@ const state = {
 
   // Artistas & Perfil Musical state
   buildingProfile: loadWebProfileArtists().length === 0,
+  configuringProfile: false,
+  wallArtists: STARTER_ARTISTS.map((a) => ({ ...a })),
+  wallExpandedIds: new Set(),
+  wallExpandingCount: 0,
+  wallSearchQuery: '',
+  wallSearchResults: [],
+  wallSearchLoading: false,
   pickerQuery: '',
   pickerLoading: false,
   pickerResults: [],
@@ -125,6 +137,7 @@ let audioEl = null;
 let toastTimer = null;
 let previewSeq = 0;
 let pickerDebounceTimer = null;
+let wallSearchDebounceTimer = null;
 
 function getActiveAiConfig(cfg = loadWebConfig()) {
   const provider = cfg.aiProvider === 'groq' ? 'groq' : 'gemini';
@@ -459,6 +472,7 @@ async function runDiscover({ force = false } = {}) {
     return;
   }
 
+  const discoverStartedAt = Date.now();
   state.discoverLoading = true;
   state.discoverError = '';
   state.discoverStatus = 'Preparando seu garimpo...';
@@ -608,6 +622,13 @@ async function runDiscover({ force = false } = {}) {
   } catch (err) {
     state.discoverError = err.message || 'Erro ao gerar recomendações.';
   } finally {
+    if (state.configuringProfile) {
+      const elapsed = Date.now() - discoverStartedAt;
+      if (elapsed < 550) {
+        await new Promise((r) => setTimeout(r, 550 - elapsed));
+      }
+    }
+    state.configuringProfile = false;
     state.discoverLoading = false;
     state.discoverStatus = '';
     cache.flush();
@@ -1023,6 +1044,165 @@ function renderArtistPickerResultsHtml() {
   `;
 }
 
+function renderWallTileHtml(artist, isSelected, isNew = false) {
+  const imgUrl = artistImageUrl(artist);
+  const initials = escapeHtml((artist.name || '?').slice(0, 2).toUpperCase());
+  const avatarHtml = imgUrl
+    ? `<img class="artist-wall-avatar" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(artist.name)}" loading="lazy" />`
+    : `<div class="artist-wall-avatar-fallback">${initials}</div>`;
+
+  return `
+    <button
+      class="artist-wall-tile ${isSelected ? 'is-selected' : ''} ${isNew ? 'is-new' : ''}"
+      type="button"
+      data-action="toggle-wall-artist"
+      data-id="${escapeHtml(artist.id || '')}"
+      data-name="${escapeHtml(artist.name)}"
+      data-image="${escapeHtml(imgUrl)}"
+      data-fans="${escapeHtml(artist.fans ?? artist.nb_fan ?? 0)}"
+    >
+      <span class="artist-wall-avatar-wrap">
+        ${avatarHtml}
+        <span class="artist-wall-check" aria-hidden="true">✓</span>
+      </span>
+      <span class="artist-wall-name">${escapeHtml(artist.name)}</span>
+    </button>
+  `;
+}
+
+function renderWallGridInnerHtml() {
+  const savedSet = new Set(loadWebProfileArtists().map((a) => normalizeText(a.name)));
+  const q = state.wallSearchQuery.trim();
+  if (q) {
+    if (state.wallSearchLoading) {
+      return `<div class="artist-wall-empty">Buscando artistas...</div>`;
+    }
+    if (!state.wallSearchResults.length) {
+      return `<div class="artist-wall-empty">Nenhum artista encontrado para "${escapeHtml(q)}".</div>`;
+    }
+    return state.wallSearchResults
+      .map((a) => renderWallTileHtml(a, savedSet.has(normalizeText(a.name))))
+      .join('');
+  }
+  return state.wallArtists
+    .map((a) => renderWallTileHtml(a, savedSet.has(normalizeText(a.name))))
+    .join('');
+}
+
+function renderOnboardingDockInnerHtml(savedProfile = loadWebProfileArtists()) {
+  const count = savedProfile.length;
+  const avatarsHtml = savedProfile
+    .slice(-5)
+    .map((a) => {
+      const img = artistImageUrl(a);
+      if (img) {
+        return `<img class="dock-avatar" src="${escapeHtml(img)}" alt="" />`;
+      }
+      return `<span class="dock-avatar dock-avatar-fallback">${escapeHtml((a.name || '?').slice(0, 1).toUpperCase())}</span>`;
+    })
+    .join('');
+
+  const titleText = count === 0
+    ? 'Escolha alguns artistas'
+    : count === 1
+      ? '1 selecionado'
+      : `${count} selecionados`;
+  const subText = count > 0 && count < 3 ? 'Escolha 3+ para afinar melhor' : '';
+
+  return `
+    <div class="dock-left">
+      ${count > 0 ? `<div class="dock-avatars">${avatarsHtml}</div>` : ''}
+      <div class="dock-text">
+        <span class="dock-label">${escapeHtml(titleText)}</span>
+        ${subText ? `<span class="dock-sub">${escapeHtml(subText)}</span>` : ''}
+      </div>
+    </div>
+    <button class="dock-cta" type="button" data-action="start-profile-discover" ${count === 0 ? 'disabled' : ''}>
+      Salvar preferências
+    </button>
+  `;
+}
+
+function syncWallSelectionDom() {
+  const saved = loadWebProfileArtists();
+  const savedSet = new Set(saved.map((a) => normalizeText(a.name)));
+  document.querySelectorAll('#artist-wall-grid .artist-wall-tile').forEach((btn) => {
+    const isSel = savedSet.has(normalizeText(btn.dataset.name || ''));
+    btn.classList.toggle('is-selected', isSel);
+  });
+  const dock = document.getElementById('onboarding-dock');
+  if (dock) {
+    dock.innerHTML = renderOnboardingDockInnerHtml(saved);
+  }
+}
+
+function insertWallTilesIntoDom(inserted, anchorArtistId = null, insertAtStart = false) {
+  const grid = document.getElementById('artist-wall-grid');
+  if (!grid || !inserted.length || state.wallSearchQuery.trim()) return;
+
+  const savedSet = new Set(loadWebProfileArtists().map((a) => normalizeText(a.name)));
+  const temp = document.createElement('div');
+  temp.innerHTML = inserted
+    .map((a) => renderWallTileHtml(a, savedSet.has(normalizeText(a.name)), true))
+    .join('');
+  const newNodes = Array.from(temp.children);
+  if (newNodes.length === 0) return;
+
+  const anchorEl = anchorArtistId != null
+    ? Array.from(grid.querySelectorAll('.artist-wall-tile')).find(
+        (el) => Number(el.dataset.id) === Number(anchorArtistId)
+      )
+    : null;
+
+  if (insertAtStart) {
+    const first = grid.firstChild;
+    for (const node of newNodes) {
+      grid.insertBefore(node, first);
+    }
+    return;
+  }
+
+  if (anchorEl) {
+    let ref = anchorEl.nextSibling;
+    for (const node of newNodes) {
+      grid.insertBefore(node, ref);
+    }
+    return;
+  }
+
+  for (const node of newNodes) {
+    grid.appendChild(node);
+  }
+}
+
+async function expandWallForArtist(artist, { insertAtStart = false, maxInsert = 6 } = {}) {
+  let artistId = Number(artist?.id || 0);
+  if (!artistId && artist?.name) {
+    const match = await deezer.searchArtist(artist.name);
+    artistId = Number(match?.id || 0);
+  }
+  if (!artistId || state.wallExpandedIds.has(artistId)) return 0;
+
+  state.wallExpandedIds.add(artistId);
+  state.wallExpandingCount++;
+  try {
+    const related = await deezer.getRelatedArtists(artistId, Math.max(12, maxInsert * 2));
+    cache.flush();
+    const { list, inserted } = mergeExpandedArtists(state.wallArtists, related, {
+      afterArtistId: insertAtStart ? null : artistId,
+      maxInsert,
+      insertAtStart,
+    });
+    state.wallArtists = list;
+    if (state.buildingProfile && !state.wallSearchQuery.trim() && inserted.length > 0) {
+      insertWallTilesIntoDom(inserted, insertAtStart ? null : artistId, insertAtStart);
+    }
+    return inserted.length;
+  } finally {
+    state.wallExpandingCount = Math.max(0, state.wallExpandingCount - 1);
+  }
+}
+
 function renderDiscoverTab() {
   const savedProfile = loadWebProfileArtists();
 
@@ -1033,80 +1213,72 @@ function renderDiscoverTab() {
     { id: 'lado-b', label: 'Lado B' },
   ];
 
-  // Clean fullscreen Musical Profile onboarding when building profile
-  if (state.buildingProfile && !state.discoverData && !state.discoverLoading && !state.discoverError) {
-    const starterArtists = [
-      'Radiohead',
-      'Milo J',
-      'Don Toliver',
-      'Beach House',
-      'Tim Bernardes',
-      'Bill Evans',
-      'Kendrick Lamar',
-      'Frank Ocean',
-    ];
-    const quickGenres = ['Jazz', 'MPB', 'Dream Pop', 'Cena Latina'];
-    const savedSet = new Set(savedProfile.map((a) => normalizeText(a.name)));
+  // Real loading transition while computing first recommendations after onboarding
+  if (state.configuringProfile && state.discoverLoading) {
+    const avatarsHtml = savedProfile
+      .slice(0, 6)
+      .map((a) => {
+        const img = artistImageUrl(a);
+        return img
+          ? `<img class="setup-avatar" src="${escapeHtml(img)}" alt="${escapeHtml(a.name)}" />`
+          : `<div class="setup-avatar dock-avatar-fallback" style="font-size:18px;">${escapeHtml((a.name || '?').slice(0, 2).toUpperCase())}</div>`;
+      })
+      .join('');
 
     return `
-      <section class="landing-hero">
-        <h1 class="landing-title">Monte seu perfil musical</h1>
-        <p class="landing-subtitle">
-          Escolha alguns artistas que você curte para descobrir álbuns inteiros.
-        </p>
+      <section class="setup-loading-screen" aria-live="polite">
+        <div class="setup-avatars">${avatarsHtml}</div>
+        <h2>Montando seu garimpo</h2>
+        <p id="discover-progress">${escapeHtml(state.discoverStatus || 'Analisando seu perfil musical...')}</p>
+        <div class="setup-progress-track">
+          <div class="setup-progress-bar"></div>
+        </div>
+      </section>
+    `;
+  }
 
-        <div class="profile-builder">
-          <form class="picker-form" id="artist-picker-form">
+  // Visual, auto-expanding Artist Wall onboarding
+  if (state.buildingProfile && !state.discoverData && !state.discoverLoading && !state.discoverError) {
+    const hasSearch = Boolean(state.wallSearchQuery.trim());
+    return `
+      <section class="onboarding-wall-section">
+        <div class="onboarding-header">
+          <h1>Escolha artistas que você curte</h1>
+          <p>Clique nos que você gosta — novos parecidos aparecem automaticamente.</p>
+        </div>
+
+        <div class="wall-search-wrap">
+          <form id="wall-search-form">
             <input
-              class="input landing-input"
-              id="artist-picker-input"
+              class="input"
+              id="wall-search-input"
               type="search"
               placeholder="Buscar artista..."
-              value="${escapeHtml(state.pickerQuery)}"
+              value="${escapeHtml(state.wallSearchQuery)}"
               autocomplete="off"
             />
           </form>
-
-          <div id="artist-picker-results">${renderArtistPickerResultsHtml()}</div>
-
-          ${savedProfile.length > 0 ? `
-            <div class="selected-artists">
-              ${savedProfile.map((a) => `
-                <button class="artist-chip" type="button" data-action="remove-profile-artist" data-name="${escapeHtml(a.name)}" title="Remover ${escapeHtml(a.name)}">
-                  ${a.image ? `<img src="${escapeHtml(a.image)}" alt="" />` : ''}
-                  <span>${escapeHtml(a.name)}</span>
-                  <span aria-hidden="true">×</span>
-                </button>
-              `).join('')}
-            </div>
-          ` : ''}
-
-          ${savedProfile.length < 5 ? `
-            <div class="starter-row">
-              <span class="starter-label">Sugestões:</span>
-              <div class="selected-artists">
-                ${starterArtists.map((name) => {
-                  const active = savedSet.has(normalizeText(name));
-                  return `<button class="seg-btn ${active ? 'is-active' : ''}" type="button" data-action="add-starter-artist" data-artist="${escapeHtml(name)}">${active ? '✓ ' : '+ '}${escapeHtml(name)}</button>`;
-                }).join('')}
-              </div>
-            </div>
-          ` : ''}
+          ${hasSearch
+            ? `<button class="wall-search-clear" id="wall-search-clear" type="button" data-action="clear-wall-search" aria-label="Limpar busca">×</button>`
+            : ''}
         </div>
 
-        <div class="landing-actions" style="margin-top:18px;">
-          <button class="btn btn-primary btn-lg" type="button" data-action="start-profile-discover">
-            ${savedProfile.length > 0 ? `Salvar perfil (${savedProfile.length}) e garimpar` : 'Salvar perfil e garimpar'}
-          </button>
+        <div class="artist-wall" id="artist-wall-grid">
+          ${renderWallGridInnerHtml()}
         </div>
 
-        <div class="landing-chips">
-          <span style="font-size:12px;color:var(--color-fog);align-self:center;">Ou explore:</span>
-          ${quickGenres.map((seed) => `
-            <button class="seg-btn" type="button" data-action="quick-seed" data-seed="${escapeHtml(seed)}">${escapeHtml(seed)}</button>
-          `).join('')}
-        </div>
+        ${!hasSearch ? `
+          <div class="wall-more-row">
+            <button class="btn btn-neutral" id="wall-load-more-btn" type="button" data-action="wall-load-more">
+              Mostrar mais artistas
+            </button>
+          </div>
+        ` : ''}
       </section>
+
+      <div class="onboarding-dock" id="onboarding-dock">
+        ${renderOnboardingDockInnerHtml(savedProfile)}
+      </div>
     `;
   }
 
@@ -1464,9 +1636,12 @@ function renderArtistasTab() {
           <h2 class="section-title">Seu Perfil Musical</h2>
           <p class="section-sub">Artistas que guiam suas recomendações</p>
         </div>
-        ${savedProfile.length > 0 ? `
-          <button class="btn btn-primary btn-sm" data-action="use-saved-profile">Garimpar com este perfil</button>
-        ` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-neutral btn-sm" type="button" data-action="open-visual-wall">Explorar no mural</button>
+          ${savedProfile.length > 0 ? `
+            <button class="btn btn-primary btn-sm" type="button" data-action="use-saved-profile">Garimpar com este perfil</button>
+          ` : ''}
+        </div>
       </div>
 
       <div class="toolbar" style="flex-direction:column;align-items:stretch;gap:12px;">
@@ -1935,6 +2110,62 @@ function render() {
 }
 
 function bindDomEvents() {
+  const wallSearchForm = document.getElementById('wall-search-form');
+  if (wallSearchForm) {
+    wallSearchForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+    });
+  }
+
+  const wallSearchInput = document.getElementById('wall-search-input');
+  if (wallSearchInput) {
+    wallSearchInput.addEventListener('input', (e) => {
+      const val = e.target.value;
+      state.wallSearchQuery = val;
+      if (wallSearchDebounceTimer) window.clearTimeout(wallSearchDebounceTimer);
+
+      const gridEl = document.getElementById('artist-wall-grid');
+      const wrapEl = wallSearchInput.closest('.wall-search-wrap');
+      const moreRow = document.querySelector('.wall-more-row');
+      const existingClear = document.getElementById('wall-search-clear');
+
+      if (!val.trim()) {
+        state.wallSearchLoading = false;
+        state.wallSearchResults = [];
+        if (existingClear) existingClear.remove();
+        if (moreRow) moreRow.style.display = 'flex';
+        if (gridEl) gridEl.innerHTML = renderWallGridInnerHtml();
+        return;
+      }
+
+      if (!existingClear && wrapEl) {
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'wall-search-clear';
+        clearBtn.id = 'wall-search-clear';
+        clearBtn.type = 'button';
+        clearBtn.dataset.action = 'clear-wall-search';
+        clearBtn.setAttribute('aria-label', 'Limpar busca');
+        clearBtn.textContent = '×';
+        wrapEl.appendChild(clearBtn);
+      }
+      if (moreRow) moreRow.style.display = 'none';
+
+      state.wallSearchLoading = true;
+      if (gridEl) gridEl.innerHTML = renderWallGridInnerHtml();
+
+      wallSearchDebounceTimer = window.setTimeout(async () => {
+        const querySnap = val.trim();
+        const found = await deezer.searchArtists(querySnap, 12);
+        cache.flush();
+        if (state.wallSearchQuery.trim() !== querySnap) return;
+        state.wallSearchLoading = false;
+        state.wallSearchResults = found;
+        const targetGrid = document.getElementById('artist-wall-grid');
+        if (targetGrid) targetGrid.innerHTML = renderWallGridInnerHtml();
+      }, 240);
+    });
+  }
+
   const pickerForm = document.getElementById('artist-picker-form');
   if (pickerForm) {
     pickerForm.addEventListener('submit', (e) => {
@@ -2147,19 +2378,108 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'toggle-wall-artist') {
+    const artist = {
+      id: target.dataset.id ? Number(target.dataset.id) : null,
+      name: target.dataset.name || '',
+      image: target.dataset.image || '',
+      fans: Number(target.dataset.fans || 0),
+    };
+    if (!artist.name) return;
+
+    const existing = loadWebProfileArtists().find(
+      (a) => normalizeText(a.name) === normalizeText(artist.name)
+    );
+    if (existing) {
+      removeWebProfileArtist(artist.name);
+      syncWallSelectionDom();
+      return;
+    }
+
+    addWebProfileArtist(artist);
+    syncWallSelectionDom();
+
+    const fromSearch = Boolean(state.wallSearchQuery.trim());
+    if (fromSearch) {
+      const merged = mergeExpandedArtists(state.wallArtists, [artist], {
+        insertAtStart: true,
+        maxInsert: 1,
+      });
+      state.wallArtists = merged.list;
+    }
+    expandWallForArtist(artist, { insertAtStart: fromSearch, maxInsert: 6 });
+    return;
+  }
+
+  if (action === 'clear-wall-search') {
+    state.wallSearchQuery = '';
+    state.wallSearchResults = [];
+    state.wallSearchLoading = false;
+    render();
+    const el = document.getElementById('wall-search-input');
+    if (el) el.focus();
+    return;
+  }
+
+  if (action === 'wall-load-more') {
+    const btn = document.getElementById('wall-load-more-btn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Buscando parecidos...';
+    }
+    try {
+      const candidates = [...loadWebProfileArtists(), ...state.wallArtists].filter(
+        (a) => a?.id && !state.wallExpandedIds.has(Number(a.id))
+      );
+      let added = 0;
+      for (const anchor of candidates.slice(0, 3)) {
+        added += await expandWallForArtist(anchor, { insertAtStart: false, maxInsert: 8 });
+        if (added >= 6) break;
+      }
+      if (added === 0) {
+        showToast('Nenhum artista novo encontrado por aqui — tente outro artista ou busque acima.');
+      }
+    } finally {
+      const liveBtn = document.getElementById('wall-load-more-btn');
+      if (liveBtn) {
+        liveBtn.disabled = false;
+        liveBtn.textContent = 'Mostrar mais artistas';
+      }
+    }
+    return;
+  }
+
+  if (action === 'open-visual-wall') {
+    const saved = loadWebProfileArtists();
+    if (saved.length > 0) {
+      const merged = mergeExpandedArtists(state.wallArtists, saved, {
+        insertAtStart: true,
+        maxInsert: saved.length,
+      });
+      state.wallArtists = merged.list;
+    }
+    state.buildingProfile = true;
+    state.discoverData = null;
+    state.discoverError = '';
+    state.manualArtists = '';
+    state.wallSearchQuery = '';
+    state.wallSearchResults = [];
+    state.tab = 'descobrir';
+    render();
+    return;
+  }
+
   if (action === 'start-profile-discover') {
     const saved = loadWebProfileArtists();
-    const rawText = (document.getElementById('artist-picker-input')?.value || state.pickerQuery || '').trim();
     if (saved.length === 0) {
-      if (!rawText) {
-        showToast('Adicione pelo menos 1 artista ou digite um gênero para começar.');
-        return;
-      }
-      state.manualArtists = rawText;
-    } else {
-      state.manualArtists = '';
+      showToast('Escolha pelo menos 1 artista para continuar.');
+      return;
     }
     state.buildingProfile = false;
+    state.configuringProfile = true;
+    state.manualArtists = '';
+    state.wallSearchQuery = '';
+    state.wallSearchResults = [];
     state.pickerQuery = '';
     state.pickerResults = [];
     runDiscover({ force: true });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0 — 2026-12-15
+- **Home visual com mural de artistas e expansão inteligente (`web/onboarding-artists.js`):**
+  - Nova tela inicial com grade visual de **24 artistas diversos com fotos** e busca instantânea no topo, substituindo o campo vazio anterior.
+  - **Expansão automática por gosto:** ao clicar em um artista, o garimpo busca artistas relacionados no catálogo do Deezer e insere novos nomes parecidos com foto logo ao lado no mural, sem piscar imagens nem resetar a rolagem (além de botão **Mostrar mais artistas**).
+  - **Barra flutuante de preferências + carregamento real:** mostra avatares dos escolhidos e botão **Salvar preferências**; ao confirmar, exibe a tela de transição *"Montando seu garimpo"* enquanto gera as primeiras descobertas.
+  - Em **Artistas**, botão **Explorar no mural** permite reabrir a grade visual já preenchida para ampliar seu perfil.
+
 ## 2.1.1 — 2026-12-15
 - **Seletor visual de plataformas em grade (`web/music-apps.js` + `web/styles.css`):**
   - Substituídos os cartões cheios de texto técnico e checkboxes por uma grade minimalista de ícones + nomes para **Spotify**, **Apple Music**, **YouTube Music**, **Deezer**, **TIDAL** e **Amazon Music**.

@@ -784,7 +784,7 @@ test('web version stays in sync with package.json and web/seed-data.js stays cle
   const { SEED_HISTORY, SEED_AI_USAGE } = await import('../web/seed-data.js');
 
   assert.equal(WEB_VERSION, APP_VERSION);
-  assert.equal(WEB_VERSION, '2.1.1');
+  assert.equal(WEB_VERSION, '2.2.0');
   assert.equal(Object.keys(SEED_HISTORY.items || {}).length, 0);
   assert.equal(SEED_AI_USAGE.calls || 0, 0);
 
@@ -1023,6 +1023,56 @@ test('DeezerClient.searchArtists deduplicates matches and returns photos for pic
     assert.equal(artists[0].name, 'Milo j');
     assert.equal(artists[0].image, 'https://img.example/milo1.jpg');
     assert.equal(artists[1].name, 'Milo Greene');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('onboarding-artists exposes 24 diverse starters and mergeExpandedArtists inserts related without dupes', async () => {
+  const { STARTER_ARTISTS, artistImageUrl, mergeExpandedArtists } = await import(
+    '../web/onboarding-artists.js'
+  );
+
+  assert.equal(STARTER_ARTISTS.length, 24);
+  const seenIds = new Set(STARTER_ARTISTS.map((a) => a.id));
+  assert.equal(seenIds.size, 24);
+  assert.equal(
+    STARTER_ARTISTS.every((a) => a.id > 0 && artistImageUrl(a).includes(`/artist/${a.id}/image`)),
+    true
+  );
+
+  const incoming = [
+    { id: 399, name: 'Radiohead', picture_medium: 'https://img.example/rh.jpg', nb_fan: 4000000 },
+    { id: 664, name: 'Jeff Buckley', picture_medium: 'https://img.example/jb.jpg', nb_fan: 900000 },
+    { id: 743, name: 'Blur', picture_medium: 'https://img.example/blur.jpg', nb_fan: 1800000 },
+    { id: 743, name: 'Blur', picture_medium: 'https://img.example/blur.jpg', nb_fan: 1800000 },
+  ];
+
+  const merged = mergeExpandedArtists(STARTER_ARTISTS, incoming, {
+    afterArtistId: 399,
+    maxInsert: 6,
+  });
+  assert.equal(merged.inserted.length, 2);
+  assert.equal(merged.list[0].name, 'Radiohead');
+  assert.equal(merged.list[1].name, 'Jeff Buckley');
+  assert.equal(merged.list[2].name, 'Blur');
+  assert.equal(merged.list.length, 26);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: 664, name: 'Jeff Buckley', picture_medium: 'https://img.example/jb2.jpg', nb_fan: 900000, nb_album: 5 },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  try {
+    const client = new DeezerClient({ useCache: false });
+    const related = await client.getRelatedArtists(399, 5);
+    assert.equal(related.length, 1);
+    assert.equal(related[0].image, 'https://img.example/jb2.jpg');
   } finally {
     globalThis.fetch = originalFetch;
   }
